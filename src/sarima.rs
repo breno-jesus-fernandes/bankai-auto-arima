@@ -1,7 +1,59 @@
-//! SARIMA state-space representation matching `statsmodels.tsa.statespace.sarimax.SARIMAX`
+//! SARIMA / SARIMAX state-space representation matching `statsmodels.tsa.statespace.sarimax.SARIMAX`
 //! (Harvey companion form with sparse transition, design, and selection structures).
 
 use std::fmt;
+
+/// Deterministic trend specification matching `statsmodels` SARIMAX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trend {
+    None,
+    Constant,
+    Linear,
+    ConstantLinear,
+}
+
+impl Trend {
+    pub fn parse(s: &str) -> Result<Self, SarimaError> {
+        match s {
+            "n" | "none" | "" => Ok(Self::None),
+            "c" => Ok(Self::Constant),
+            "t" => Ok(Self::Linear),
+            "ct" => Ok(Self::ConstantLinear),
+            other => Err(SarimaError::InvalidOrder(format!(
+                "unsupported trend '{other}'; expected 'n', 'c', 't', or 'ct'"
+            ))),
+        }
+    }
+
+    #[inline]
+    pub fn k_trend(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Constant | Self::Linear => 1,
+            Self::ConstantLinear => 2,
+        }
+    }
+
+    /// Evaluate the state intercept at 0-based time index `t` (statsmodels uses 1-based `t + 1` for linear trend).
+    #[inline]
+    pub fn eval(self, params: &[f64], t: usize) -> f64 {
+        match self {
+            Self::None => 0.0,
+            Self::Constant => params[0],
+            Self::Linear => params[0] * ((t + 1) as f64),
+            Self::ConstantLinear => params[0] + params[1] * ((t + 1) as f64),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "n",
+            Self::Constant => "c",
+            Self::Linear => "t",
+            Self::ConstantLinear => "ct",
+        }
+    }
+}
 
 /// Specification of a SARIMA(p, d, q)(P, D, Q)_s model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +77,7 @@ pub enum SarimaError {
     },
     InvalidSigma2(f64),
     EmptySeries,
+    NumericalFailure(String),
 }
 
 impl fmt::Display for SarimaError {
@@ -41,6 +94,7 @@ impl fmt::Display for SarimaError {
             ),
             Self::InvalidSigma2(v) => write!(f, "sigma2 must be positive and finite, got {v}"),
             Self::EmptySeries => write!(f, "endogenous series must not be empty"),
+            Self::NumericalFailure(msg) => write!(f, "numerical failure: {msg}"),
         }
     }
 }
@@ -113,7 +167,7 @@ pub struct SparseRow {
     pub vals: Vec<f64>,
 }
 
-/// Sparse SARIMA state-space matrices matching statsmodels SARIMAX.
+/// Sparse SARIMA / SARIMAX state-space matrices matching statsmodels SARIMAX.
 #[derive(Debug, Clone)]
 pub struct SarimaStateSpace {
     pub k_states: usize,
@@ -125,17 +179,23 @@ pub struct SarimaStateSpace {
     pub t_rows: Vec<SparseRow>,
     /// Non-zero entries (index, value) of the selection vector R.
     pub r_nz: Vec<(usize, f64)>,
+    /// Reduced AR coefficients (length = p_eff) for stationary initialization.
+    pub ar_reduced: Vec<f64>,
     /// Innovation variance Q = [[sigma2]] (or 1.0 when concentrated).
     pub q_var: f64,
     /// Number of initial observations burned from log-likelihood.
     pub loglikelihood_burn: usize,
     /// Approximate diffuse initial variance (statsmodels default = 1e6).
     pub diffuse_var: f64,
+    /// Whether the ARMA subsystem uses exact stationary initialization.
+    pub stationary_init: bool,
+    /// Deterministic trend specification & parameters.
+    pub trend: Trend,
+    pub trend_params: Vec<f64>,
 }
 
 /// Multiply AR lag polynomials:
 /// (1 - phi_1 L - ... - phi_p L^p) * (1 - Phi_1 L^s - ... - Phi_P L^(P*s))
-/// Returns `ar_reduced` of length `p + s*P` where `phi(L) = 1 - sum_{i=1..} ar_reduced[i-1] L^i`.
 pub fn multiply_ar_polynomials(ar: &[f64], sar: &[f64], s: usize) -> Vec<f64> {
     let p = ar.len();
     let sp = sar.len();
@@ -143,7 +203,6 @@ pub fn multiply_ar_polynomials(ar: &[f64], sar: &[f64], s: usize) -> Vec<f64> {
     if p_eff == 0 {
         return Vec::new();
     }
-    // poly[0] = 1.0, poly[i] = -phi_i
     let mut non_seasonal = vec![0.0; p + 1];
     non_seasonal[0] = 1.0;
     for (i, &c) in ar.iter().enumerate() {
@@ -151,11 +210,9 @@ pub fn multiply_ar_polynomials(ar: &[f64], sar: &[f64], s: usize) -> Vec<f64> {
     }
 
     let mut prod = vec![0.0; p_eff + 1];
-    // Multiply by 1 (the constant term of seasonal polynomial)
     for (i, &v) in non_seasonal.iter().enumerate() {
         prod[i] += v;
     }
-    // Multiply by -sar[j] * L^((j+1)*s)
     for (j, &sc) in sar.iter().enumerate() {
         let lag = (j + 1) * s;
         for (i, &v) in non_seasonal.iter().enumerate() {
@@ -163,13 +220,11 @@ pub fn multiply_ar_polynomials(ar: &[f64], sar: &[f64], s: usize) -> Vec<f64> {
         }
     }
 
-    // Convert back to ar_reduced[i-1] = -prod[i]
     prod[1..].iter().map(|&v| -v).collect()
 }
 
 /// Multiply MA lag polynomials:
 /// (1 + theta_1 L + ... + theta_q L^q) * (1 + Theta_1 L^s + ... + Theta_Q L^(Q*s))
-/// Returns `ma_reduced` of length `q + s*Q` where `theta(L) = 1 + sum_{i=1..} ma_reduced[i-1] L^i`.
 pub fn multiply_ma_polynomials(ma: &[f64], sma: &[f64], s: usize) -> Vec<f64> {
     let q = ma.len();
     let sq = sma.len();
@@ -207,6 +262,33 @@ impl SarimaStateSpace {
         sigma2: f64,
         concentrate_scale: bool,
     ) -> Result<Self, SarimaError> {
+        Self::build_full(
+            order,
+            ar_params,
+            ma_params,
+            sar_params,
+            sma_params,
+            sigma2,
+            concentrate_scale,
+            false,
+            Trend::None,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_full(
+        order: SarimaOrder,
+        ar_params: &[f64],
+        ma_params: &[f64],
+        sar_params: &[f64],
+        sma_params: &[f64],
+        sigma2: f64,
+        concentrate_scale: bool,
+        stationary_init: bool,
+        trend: Trend,
+        trend_params: &[f64],
+    ) -> Result<Self, SarimaError> {
         if ar_params.len() != order.p {
             return Err(SarimaError::InvalidParamLength {
                 name: "ar_params",
@@ -235,6 +317,13 @@ impl SarimaStateSpace {
                 actual: sma_params.len(),
             });
         }
+        if trend_params.len() != trend.k_trend() {
+            return Err(SarimaError::InvalidParamLength {
+                name: "trend_params",
+                expected: trend.k_trend(),
+                actual: trend_params.len(),
+            });
+        }
         let q_var = if concentrate_scale {
             1.0
         } else {
@@ -251,8 +340,6 @@ impl SarimaStateSpace {
         let k_order = order.k_order();
         let k_states = order.k_states();
 
-        // 1. Design vector Z (all non-zeros are 1.0)
-        // Indices: 0..d, d + (j+1)*s - 1 for j in 0..sd, and n_diff
         let mut z_ones = Vec::with_capacity(d + sd + 1);
         for i in 0..d {
             z_ones.push(i);
@@ -262,15 +349,11 @@ impl SarimaStateSpace {
         }
         z_ones.push(n_diff);
 
-        // 2. Reduced AR and MA polynomials
         let ar_reduced = multiply_ar_polynomials(ar_params, sar_params, s);
         let ma_reduced = multiply_ma_polynomials(ma_params, sma_params, s);
 
-        // 3. Sparse transition matrix T (rows 0..k_states)
         let mut t_rows = Vec::with_capacity(k_states);
 
-        // 3a. Non-seasonal differencing rows: 0..d
-        // Row i has 1.0 at cols i..d, at seasonal end cols d + (j+1)*s - 1 (j in 0..sd), and at n_diff
         for i in 0..d {
             let mut cols = Vec::with_capacity((d - i) + sd + 1);
             let mut vals = Vec::with_capacity((d - i) + sd + 1);
@@ -287,11 +370,8 @@ impl SarimaStateSpace {
             t_rows.push(SparseRow { cols, vals });
         }
 
-        // 3b. Seasonal differencing blocks: j in 0..sd, each of size s
         for j in 0..sd {
             let block_start = d + j * s;
-            // First row of seasonal block j:
-            // 1.0 at d + (l+1)*s - 1 for l in j..sd, and at n_diff
             let mut cols = Vec::with_capacity((sd - j) + 1);
             let mut vals = Vec::with_capacity((sd - j) + 1);
             for l in j..sd {
@@ -302,7 +382,6 @@ impl SarimaStateSpace {
             vals.push(1.0);
             t_rows.push(SparseRow { cols, vals });
 
-            // Shift rows t in 1..s: 1.0 at block_start + t - 1
             for t in 1..s {
                 t_rows.push(SparseRow {
                     cols: vec![block_start + t - 1],
@@ -311,9 +390,6 @@ impl SarimaStateSpace {
             }
         }
 
-        // 3c. ARMA companion block: u in 0..k_order
-        // Row (n_diff + u) has ar_reduced[u] at col n_diff (if u < ar_reduced.len() && != 0)
-        // and 1.0 at col (n_diff + u + 1) (if u + 1 < k_order)
         for u in 0..k_order {
             let mut cols = Vec::with_capacity(2);
             let mut vals = Vec::with_capacity(2);
@@ -328,7 +404,6 @@ impl SarimaStateSpace {
             t_rows.push(SparseRow { cols, vals });
         }
 
-        // 4. Selection vector R (only non-zero entries)
         let mut r_nz = Vec::with_capacity(ma_reduced.len() + 1);
         r_nz.push((n_diff, 1.0));
         for (i, &c) in ma_reduced.iter().enumerate() {
@@ -337,6 +412,8 @@ impl SarimaStateSpace {
             }
         }
 
+        let loglikelihood_burn = if stationary_init { n_diff } else { k_states };
+
         Ok(Self {
             k_states,
             n_diff,
@@ -344,10 +421,13 @@ impl SarimaStateSpace {
             z_ones,
             t_rows,
             r_nz,
+            ar_reduced,
             q_var,
-            // Matches statsmodels enforce_stationarity=False (approximate_diffuse on all states)
-            loglikelihood_burn: k_states,
+            loglikelihood_burn,
             diffuse_var: 1e6,
+            stationary_init,
+            trend,
+            trend_params: trend_params.to_vec(),
         })
     }
 }

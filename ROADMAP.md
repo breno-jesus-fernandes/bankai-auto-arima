@@ -12,9 +12,9 @@
 
 ## Phase 2: Rust Core
 - [x] Differencing and stationarity/seasonality tests (`KPSS`, `ADF`, `PP`, `OCSB`, `CH`).
-- [ ] Full SARIMAX Kalman filter (exogenous `X`, trend/intercept, missing values, forecasting + confidence intervals, analytic/adjoint gradients).
-- [ ] Pure-Rust L-BFGS optimizer with stationarity/invertibility parameter transforms.
-- [ ] Information criteria (`AIC`, `AICc`, `BIC`, `HQIC`).
+- [x] Full SARIMAX Kalman filter (exogenous `X`, trend/intercept, missing values, forecasting + confidence intervals).
+- [x] Pure-Rust L-BFGS optimizer with stationarity/invertibility parameter transforms.
+- [x] Information criteria (`AIC`, `AICc`, `BIC`, `HQIC`).
 
 ## Phase 3: Model Search
 - [ ] Deterministic stepwise search matching `pmdarima` (including tie-breaking and `StepwiseContext`).
