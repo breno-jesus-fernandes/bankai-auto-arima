@@ -17,9 +17,9 @@
 - [x] Information criteria (`AIC`, `AICc`, `BIC`, `HQIC`).
 
 ## Phase 3: Model Search
-- [ ] Deterministic stepwise search matching `pmdarima` (including tie-breaking and `StepwiseContext`).
-- [ ] Grid search and random search.
-- [ ] Parallel candidate evaluation (`n_jobs`) via Rayon with GIL released.
+- [x] Deterministic stepwise search matching `pmdarima` (including tie-breaking and `StepwiseContext`).
+- [x] Grid search and random search.
+- [x] Parallel candidate evaluation (`n_jobs`) via Rayon with GIL released.
 
 ## Phase 4: Python API (`pmdarima` Drop-in)
 - [ ] `ARIMA` class (`fit`, `predict`, `predict_in_sample`, `update`, `aic`/`aicc`/`bic`/`hqic`, `params`, `conf_int`, `resid`, `summary`, `to_dict`, pickle).

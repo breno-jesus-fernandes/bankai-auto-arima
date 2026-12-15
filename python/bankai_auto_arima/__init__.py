@@ -6,7 +6,15 @@ from bankai_auto_arima._native import (
     sarima_loglike,
     sarimax_fit,
     sarimax_predict,
+    sarimax_search,
 )
 
-__all__ = ["ndiffs", "nsdiffs", "sarima_loglike", "sarimax_fit", "sarimax_predict"]
+__all__ = [
+    "ndiffs",
+    "nsdiffs",
+    "sarima_loglike",
+    "sarimax_fit",
+    "sarimax_predict",
+    "sarimax_search",
+]
 __version__ = "0.1.0a1"
