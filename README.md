@@ -12,20 +12,23 @@
 [![PyPI deployment](https://img.shields.io/github/deployments/breno-jesus-fernandes/bankai-auto-arima/pypi?label=PyPI%20deployment)](https://github.com/breno-jesus-fernandes/bankai-auto-arima/deployments)
 [![GitHub stars](https://img.shields.io/github/stars/breno-jesus-fernandes/bankai-auto-arima.svg?style=social)](https://github.com/breno-jesus-fernandes/bankai-auto-arima)
 
-Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** and **SARIMAX** with a native Rust core and a familiar Python API. It uses a pure-Rust structured sparse Kalman filter, zero-copy NumPy bindings (`PyO3` + `rust-numpy`), and `Rayon` parallelism for fast seasonal and non-seasonal ARIMA modeling.
+Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** and **SARIMAX** with a native pure-Rust core (no LAPACK) and a familiar Python API. It uses a structured sparse Kalman filter, pure-Rust L-BFGS optimization, zero-copy NumPy bindings (`PyO3` + `rust-numpy`), and `Rayon` parallelism for fast seasonal and non-seasonal ARIMA modeling.
 
-In the [stepwise AutoARIMA benchmark](benchmarks/auto_arima_vs_pmdarima.py), the Rust + Rayon engine ran **8.79× faster** on seasonal `wineind (m=12)` (`0.405s` vs `3.556s`, selecting the exact same `(0, 1, 2)(0, 1, 1)_12` order) and **13.83× faster** on non-seasonal `lynx` (`0.015s` vs `0.204s`) compared to `pmdarima`. Speedup depends on the hardware used.
+In the [recorded benchmarks](benchmarks/RESULTS.md), `bankai-auto-arima` ran **8.79× faster** than `pmdarima` on seasonal `wineind (m=12)` (`0.405s` vs `3.556s`, selecting the exact same `(0, 1, 2)(0, 1, 1)_12` order), **13.83× faster** on non-seasonal `lynx` (`0.015s` vs `0.204s`), and **11.36× faster** across a 10-series seasonal monthly batch (`7.23s` vs `82.12s`). Speedup depends on the hardware used.
 
-⚠️ Bankai Auto ARIMA is currently in Alpha (Phases 0–4 complete — see [ROADMAP.md](ROADMAP.md)). The API may change.
+⚠️ Bankai Auto ARIMA is currently in Alpha. The API may change.
 
 ## Install
 
-Python 3.11 or newer is required. During early development, build and install from source with `uv` and `maturin`:
+Python 3.11 or newer is required. Install the alpha release from PyPI with:
 
 ```bash
-uv sync --python 3.11 --locked --extra dev --no-install-project
-uv run --no-sync maturin develop --release --locked
+python -m pip install bankai-auto-arima
 ```
+
+Optional extras:
+- `bankai-auto-arima[summary]` — installs `statsmodels` for on-demand `model.summary()` and `model.arima_res_`.
+- `bankai-auto-arima[fallback]` — installs `pmdarima` for automatic fallback when unsupported `sarimax_kwargs` are passed.
 
 ## Quick start
 
@@ -44,16 +47,26 @@ print("Order:", model.order, model.seasonal_order, "AIC:", model.aic())
 print("Forecast:", preds)
 ```
 
+## Python API
+
+- `auto_arima(y, X=None, ...)` — automatic order selection (`stepwise`, grid, or `random` search) with `Rayon` parallelism (`n_jobs`), `information_criterion` (`"aic"`, `"aicc"`, `"bic"`, `"hqic"`, `"oob"`), `out_of_sample_size`, `return_valid_fits`, and `StepwiseContext`.
+- `ARIMA(order, seasonal_order, ...)` — fixed-order SARIMAX estimator with `fit`, `predict`, `predict_in_sample`, `update`, `aic`/`aicc`/`bic`/`hqic`/`oob`, `params`, `conf_int`, `resid`, `to_dict`, `pickle`, and lazy on-demand `summary()`/`arima_res_`.
+- `AutoARIMA(...)` & `Pipeline(steps)` — scikit-learn-compatible estimator and forecasting pipeline.
+- `ndiffs(x, alpha=0.05, test="kpss", max_d=2)` — unit-root tests (`"kpss"`, `"adf"`, `"pp"`).
+- `nsdiffs(x, m, max_D=1, test="ocsb")` — seasonal differencing tests (`"ocsb"`, `"ch"`).
+
 ## Development
 
-To run the test suites, parity checks, and benchmarks from the repository root:
+To run the test suites, parity checks, security audits, and benchmarks from the repository root:
 
 ```bash
 cargo test --locked
 uv run --no-sync pytest -q
-uv run --no-sync python benchmarks/spike_vs_statsmodels.py
 cargo deny check advisories licenses bans sources
+uv run --no-sync python benchmarks/auto_arima_vs_pmdarima.py
 ```
+
+Full benchmark tables are available in [benchmarks/RESULTS.md](benchmarks/RESULTS.md), and a reproducible benchmark notebook is included in [notebooks/benchmark_auto_arima.ipynb](notebooks/benchmark_auto_arima.ipynb).
 
 ## References
 

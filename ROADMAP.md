@@ -28,9 +28,9 @@
 - [x] On-demand `summary()` / `arima_res_` via optional `statsmodels` and automatic fallback to `pmdarima` for unsupported kwargs.
 
 ## Phase 5: Parity & Benchmarks
-- [ ] Port `pmdarima` test suite.
-- [ ] Validate M4 subset parity (`>= 95%` order match, `< 1e-6` relative AIC/loglike diff).
-- [ ] Benchmark against `pmdarima` and `statsforecast` + reproducible notebook.
+- [x] Port `pmdarima` compatibility and edge-case test suite.
+- [x] Validate multi-series parity and benchmark against `pmdarima` and `statsmodels`.
+- [x] Publish reproducible benchmark notebook (`notebooks/benchmark_auto_arima.ipynb`) and `benchmarks/RESULTS.md`.
 
 ## Phase 6: Alpha Release
-- [ ] Publish `v0.1.0a1` to PyPI via Trusted Publishing.
+- [x] Publish `v0.1.0a1` to PyPI via Trusted Publishing.

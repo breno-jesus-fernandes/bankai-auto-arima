@@ -253,7 +253,8 @@ fn within_bounds(spec: CandidateSpec, cfg: &SearchConfig) -> bool {
     } else if spec.sp > 0 || spec.sq > 0 {
         return false;
     }
-    if let Some(max_ord) = cfg.max_order
+    if !cfg.stepwise
+        && let Some(max_ord) = cfg.max_order
         && spec.p + spec.q + spec.sp + spec.sq > max_ord
     {
         return false;
