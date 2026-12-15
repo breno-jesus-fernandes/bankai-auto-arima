@@ -11,7 +11,7 @@
 - [x] Set up CI/CD (`ci.yml` with 6-platform tests, `abi3-py311` wheels, parity job, benchmark gate; `security.yml` with `cargo-deny`, `pip-audit`, Dependency Review; Dependabot).
 
 ## Phase 2: Rust Core
-- [ ] Differencing and stationarity/seasonality tests (`KPSS`, `ADF`, `PP`, `OCSB`, `CH`).
+- [x] Differencing and stationarity/seasonality tests (`KPSS`, `ADF`, `PP`, `OCSB`, `CH`).
 - [ ] Full SARIMAX Kalman filter (exogenous `X`, trend/intercept, missing values, forecasting + confidence intervals, analytic/adjoint gradients).
 - [ ] Pure-Rust L-BFGS optimizer with stationarity/invertibility parameter transforms.
 - [ ] Information criteria (`AIC`, `AICc`, `BIC`, `HQIC`).
