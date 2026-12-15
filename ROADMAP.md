@@ -22,10 +22,10 @@
 - [x] Parallel candidate evaluation (`n_jobs`) via Rayon with GIL released.
 
 ## Phase 4: Python API (`pmdarima` Drop-in)
-- [ ] `ARIMA` class (`fit`, `predict`, `predict_in_sample`, `update`, `aic`/`aicc`/`bic`/`hqic`, `params`, `conf_int`, `resid`, `summary`, `to_dict`, pickle).
-- [ ] `auto_arima(...)` with full 40-parameter signature.
-- [ ] `AutoARIMA` (sklearn-compatible), `Pipeline`, `StepwiseContext`, `ndiffs`/`nsdiffs`.
-- [ ] On-demand `summary()` / `arima_res_` via optional `statsmodels` and automatic fallback to `pmdarima` for unsupported kwargs.
+- [x] `ARIMA` class (`fit`, `predict`, `predict_in_sample`, `update`, `aic`/`aicc`/`bic`/`hqic`, `params`, `conf_int`, `resid`, `summary`, `to_dict`, pickle).
+- [x] `auto_arima(...)` with full 40-parameter signature.
+- [x] `AutoARIMA` (sklearn-compatible), `Pipeline`, `StepwiseContext`, `ndiffs`/`nsdiffs`.
+- [x] On-demand `summary()` / `arima_res_` via optional `statsmodels` and automatic fallback to `pmdarima` for unsupported kwargs.
 
 ## Phase 5: Parity & Benchmarks
 - [ ] Port `pmdarima` test suite.

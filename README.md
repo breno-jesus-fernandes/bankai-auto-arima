@@ -14,9 +14,9 @@
 
 Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** and **SARIMAX** with a native Rust core and a familiar Python API. It uses a pure-Rust structured sparse Kalman filter, zero-copy NumPy bindings (`PyO3` + `rust-numpy`), and `Rayon` parallelism for fast seasonal and non-seasonal ARIMA modeling.
 
-In the [Phase 0 log-likelihood benchmark](benchmarks/spike_vs_statsmodels.py), the sparse Rust Kalman filter ran **6.02× faster** on seasonal `wineind (0,1,2)(0,1,1)_12` and **13.61× faster** on non-seasonal `lynx (2,0,1)` compared to `statsmodels` SARIMAX, with numerical parity within `1.2e-12`. Speedup depends on the hardware used.
+In the [stepwise AutoARIMA benchmark](benchmarks/auto_arima_vs_pmdarima.py), the Rust + Rayon engine ran **8.79× faster** on seasonal `wineind (m=12)` (`0.405s` vs `3.556s`, selecting the exact same `(0, 1, 2)(0, 1, 1)_12` order) and **13.83× faster** on non-seasonal `lynx` (`0.015s` vs `0.204s`) compared to `pmdarima`. Speedup depends on the hardware used.
 
-⚠️ Bankai Auto ARIMA is currently in early Alpha (Phase 0/1 complete — see [ROADMAP.md](ROADMAP.md)). The API is under active development and may change.
+⚠️ Bankai Auto ARIMA is currently in Alpha (Phases 0–4 complete — see [ROADMAP.md](ROADMAP.md)). The API may change.
 
 ## Install
 
@@ -27,26 +27,21 @@ uv sync --python 3.11 --locked --extra dev --no-install-project
 uv run --no-sync maturin develop --release --locked
 ```
 
-## Quick start (Phase 0 Spike)
+## Quick start
 
-Pass a contiguous one-dimensional NumPy `float64` array to `sarima_loglike` to evaluate the exact Gaussian SARIMA log-likelihood:
+Pass a one-dimensional NumPy `float64` array to `auto_arima` to automatically select and fit a seasonal or non-seasonal ARIMA model:
 
 ```python
 import numpy as np
-from bankai_auto_arima import sarima_loglike
+from bankai_auto_arima import auto_arima
 
-y = np.linspace(10.0, 50.0, 120, dtype=np.float64) + np.sin(np.arange(120) * 2 * np.pi / 12)
-ll = sarima_loglike(
-    y,
-    order=(0, 1, 2),
-    seasonal_order=(0, 1, 1, 12),
-    ar_params=[],
-    ma_params=[-0.55, 0.18],
-    sar_params=[],
-    sma_params=[-0.42],
-    sigma2=5.0,
-)
-print("Log-likelihood:", ll)
+t = np.arange(120, dtype=np.float64)
+y = 50.0 + 0.3 * t + 5.0 * np.sin(2.0 * np.pi * t / 12.0)
+
+model = auto_arima(y, m=12, seasonal=True, stepwise=True, n_jobs=-1)
+preds, conf_int = model.predict(n_periods=12, return_conf_int=True)
+print("Order:", model.order, model.seasonal_order, "AIC:", model.aic())
+print("Forecast:", preds)
 ```
 
 ## Development
