@@ -1,0 +1,39 @@
+[build-system]
+requires = ["maturin>=1.15,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "bankai-auto-arima"
+version = "0.1.0a1"
+description = "High-performance Rust and Python drop-in replacement for pmdarima (AutoARIMA)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+]
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+summary = ["statsmodels>=0.14"]
+fallback = ["pmdarima>=2.0"]
+dev = ["maturin>=1.15,<2.0", "pytest>=8.0", "pytest-cov>=6.0"]
+parity = ["statsmodels>=0.14", "pmdarima>=2.0"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "bankai_auto_arima._native"
+features = ["pyo3/extension-module"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "parity: numerical parity tests against statsmodels and pmdarima",
+]
