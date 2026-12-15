@@ -3,7 +3,7 @@ name = "bankai-auto-arima"
 version = "0.1.0-alpha.1"
 edition = "2024"
 license = "MIT"
-description = "High-performance Rust core and PyO3 bindings for bankai-auto-arima."
+description = "Rust core and PyO3 bindings for bankai-auto-arima."
 repository = "https://github.com/breno-jesus-fernandes/bankai-auto-arima"
 
 [lib]

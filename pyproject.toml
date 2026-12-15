@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "bankai-auto-arima"
 version = "0.1.0a1"
-description = "High-performance Rust and Python drop-in replacement for pmdarima (AutoARIMA)."
+description = "High-performance Rust and Python implementation of AutoARIMA and SARIMAX."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
