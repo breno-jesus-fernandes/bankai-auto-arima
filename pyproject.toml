@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "bankai-auto-arima"
-version = "0.1.0a1"
-description = "High-performance Rust and Python implementation of AutoARIMA and SARIMAX."
+version = "0.2.0a1"
+description = "High-performance Rust and Python implementation of AutoARIMA with Nixtla StatsForecast API."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -19,13 +19,11 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Rust",
 ]
-dependencies = ["numpy>=1.26"]
+dependencies = ["numpy>=1.26", "pandas>=2.0"]
 
 [project.optional-dependencies]
-summary = ["statsmodels>=0.14"]
-fallback = ["pmdarima>=2.0"]
 dev = ["maturin>=1.15,<2.0", "pytest>=8.0", "pytest-cov>=6.0"]
-parity = ["statsmodels>=0.14", "pmdarima>=2.0"]
+parity = ["statsforecast>=2.0", "datasetsforecast>=1.0"]
 
 [tool.maturin]
 python-source = "python"
@@ -35,5 +33,5 @@ features = ["pyo3/extension-module"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "parity: numerical parity tests against statsmodels and pmdarima",
+    "parity: numerical parity and accuracy tests against Nixtla statsforecast",
 ]

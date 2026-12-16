@@ -12,11 +12,11 @@
 [![PyPI deployment](https://img.shields.io/github/deployments/breno-jesus-fernandes/bankai-auto-arima/pypi?label=PyPI%20deployment)](https://github.com/breno-jesus-fernandes/bankai-auto-arima/deployments)
 [![GitHub stars](https://img.shields.io/github/stars/breno-jesus-fernandes/bankai-auto-arima.svg?style=social)](https://github.com/breno-jesus-fernandes/bankai-auto-arima)
 
-Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** and **SARIMAX** with a native pure-Rust core (no LAPACK) and a familiar Python API. It uses a structured sparse Kalman filter, pure-Rust L-BFGS optimization, zero-copy NumPy bindings (`PyO3` + `rust-numpy`), and `Rayon` parallelism for fast seasonal and non-seasonal ARIMA modeling.
+Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** with a native pure-Rust core (no LAPACK) and a **Nixtla `StatsForecast`-style DataFrame API** (`unique_id`, `ds`, `y`). All differencing, seasonal/unit-root tests, $O(n(p+q))$ CSS screening, differenced $r$-state sparse Kalman MLE, L-BFGS optimization, forecasting, and multi-series panel parallelism run in Rust (`PyO3` + `rust-numpy` zero-copy arrays + `Rayon`) with the GIL released.
 
-In the [recorded benchmarks](benchmarks/RESULTS.md), `bankai-auto-arima` ran **8.79× faster** than `pmdarima` on seasonal `wineind (m=12)` (`0.405s` vs `3.556s`, selecting the exact same `(0, 1, 2)(0, 1, 1)_12` order), **13.83× faster** on non-seasonal `lynx` (`0.015s` vs `0.204s`), and **11.36× faster** across a 10-series seasonal monthly batch (`7.23s` vs `82.12s`). Speedup depends on the hardware used.
+In the [Foresight / M-Competition benchmarks](benchmarks/RESULTS.md) against warmed-up Nixtla `statsforecast` (`n_jobs=-1`, 50-series RAM-safe subsets), `bankai-auto-arima` ran **3.52× faster** on **M3-Monthly** (`2.11s` vs `7.44s`, sMAPE `8.46%` vs `8.60%`), **15.37× faster** on **M3-Quarterly** (`0.32s` vs `4.88s`), **3.58× faster** on **M4-Monthly** (`3.94s` vs `14.12s`), and **10.67× faster** on **TourismSmall** (`0.36s` vs `3.87s`, sMAPE `29.53%` vs `29.80%`). Speedup depends on the hardware used.
 
-⚠️ Bankai Auto ARIMA is currently in Alpha. The API may change.
+⚠️ Bankai Auto ARIMA is currently in Alpha (`0.2.0a1`). The API may change.
 
 ## Install
 
@@ -26,53 +26,61 @@ Python 3.11 or newer is required. Install the alpha release from PyPI with:
 python -m pip install bankai-auto-arima
 ```
 
-Optional extras:
-- `bankai-auto-arima[summary]` — installs `statsmodels` for on-demand `model.summary()` and `model.arima_res_`.
-- `bankai-auto-arima[fallback]` — installs `pmdarima` for automatic fallback when unsupported `sarimax_kwargs` are passed.
-
 ## Quick start
 
-Pass a one-dimensional NumPy `float64` array to `auto_arima` to automatically select and fit a seasonal or non-seasonal ARIMA model:
+Pass a long-format Pandas DataFrame with columns `unique_id`, `ds`, and `y` to `StatsForecast`:
 
 ```python
 import numpy as np
-from bankai_auto_arima import auto_arima
+import pandas as pd
+from bankai_auto_arima import AutoARIMA, StatsForecast
 
-t = np.arange(120, dtype=np.float64)
-y = 50.0 + 0.3 * t + 5.0 * np.sin(2.0 * np.pi * t / 12.0)
+dates = pd.date_range("2020-01-01", periods=60, freq="MS")
+t = np.arange(60, dtype=np.float64)
+df = pd.DataFrame({
+    "unique_id": ["S1"] * 60 + ["S2"] * 60,
+    "ds": list(dates) * 2,
+    "y": list(50.0 + 0.3 * t + 6.0 * np.sin(2 * np.pi * t / 12))
+       + list(80.0 + 0.2 * t + 4.0 * np.cos(2 * np.pi * t / 12)),
+})
 
-model = auto_arima(y, m=12, seasonal=True, stepwise=True, n_jobs=-1)
-preds, conf_int = model.predict(n_periods=12, return_conf_int=True)
-print("Order:", model.order, model.seasonal_order, "AIC:", model.aic())
-print("Forecast:", preds)
+sf = StatsForecast(
+    models=[AutoARIMA(season_length=12)],
+    freq="MS",
+    n_jobs=-1,
+)
+sf.fit(df)
+forecasts = sf.predict(h=12, level=[80, 95])
+print(forecasts.head())
 ```
+
+You can also run `sf.forecast(h=12, df=df, level=[80, 95], fitted=True)` in a single pass, `sf.cross_validation(h=12, df=df, n_windows=2)`, or use `AutoARIMA(season_length=12).forecast(y, h=12, level=[80, 95])` directly on a 1-D NumPy array.
 
 ## Python API
 
-- `auto_arima(y, X=None, ...)` — automatic order selection (`stepwise`, grid, or `random` search) with `Rayon` parallelism (`n_jobs`), `information_criterion` (`"aic"`, `"aicc"`, `"bic"`, `"hqic"`, `"oob"`), `out_of_sample_size`, `return_valid_fits`, and `StepwiseContext`.
-- `ARIMA(order, seasonal_order, ...)` — fixed-order SARIMAX estimator with `fit`, `predict`, `predict_in_sample`, `update`, `aic`/`aicc`/`bic`/`hqic`/`oob`, `params`, `conf_int`, `resid`, `to_dict`, `pickle`, and lazy on-demand `summary()`/`arima_res_`.
-- `AutoARIMA(...)` & `Pipeline(steps)` — scikit-learn-compatible estimator and forecasting pipeline.
+- `StatsForecast(models, freq, n_jobs=-1, df=None)` — multi-series panel orchestrator with `fit(df)`, `predict(h, level=...)`, `forecast(h, df=..., level=..., fitted=...)`, `forecast_fitted_values()`, and `cross_validation(h, df=..., n_windows=..., step_size=...)`.
+- `AutoARIMA(season_length=1, ic="aicc", stepwise=True, approximation=None, seasonal_test="seas", test="kpss", allowdrift=True, allowmean=True, blambda=None, biasadj=False, alias="AutoARIMA", ...)` — standalone and panel-compatible AutoARIMA model.
 - `ndiffs(x, alpha=0.05, test="kpss", max_d=2)` — unit-root tests (`"kpss"`, `"adf"`, `"pp"`).
-- `nsdiffs(x, m, max_D=1, test="ocsb")` — seasonal differencing tests (`"ocsb"`, `"ch"`).
+- `nsdiffs(x, m, max_D=1, test="seas")` — seasonal differencing tests (`"seas"`, `"ocsb"`, `"ch"`).
 
 ## Development
 
-To run the test suites, parity checks, security audits, and benchmarks from the repository root:
+To run the test suites, coverage, security audits, and benchmarks from the repository root:
 
 ```bash
 cargo test --locked
-uv run --no-sync pytest -q
+uv run --no-sync pytest -q --cov=bankai_auto_arima
 cargo deny check advisories licenses bans sources
-uv run --no-sync python benchmarks/auto_arima_vs_pmdarima.py
+uv run --no-sync python benchmarks/bench_foresight_vs_statsforecast.py
 ```
 
-Full benchmark tables are available in [benchmarks/RESULTS.md](benchmarks/RESULTS.md), and a reproducible benchmark notebook is included in [notebooks/benchmark_auto_arima.ipynb](notebooks/benchmark_auto_arima.ipynb).
+Full benchmark tables are available in [benchmarks/RESULTS.md](benchmarks/RESULTS.md), and a RAM-safe reproducible Foresight / M3 / M4 / Tourism notebook is included in [notebooks/benchmark_foresight_m3_m4.ipynb](notebooks/benchmark_foresight_m3_m4.ipynb).
 
 ## References
 
 - Hyndman, R. J., and Khandakar, Y. (2008). [Automatic Time Series Forecasting: The forecast Package for R](https://doi.org/10.18637/jss.v027.i03). *Journal of Statistical Software*, 27(3), 1–22.
-- Durbin, J., and Koopman, S. J. (2012). *Time Series Analysis by State Space Methods* (2nd ed.). Oxford University Press.
-- Reference Python implementations: [pmdarima](https://github.com/alkaline-ml/pmdarima) (MIT) and [statsmodels](https://github.com/statsmodels/statsmodels) (BSD-3-Clause).
+- Gardner, G., Harvey, A. C., and Phillips, G. D. A. (1980). Algorithm AS 154: An Algorithm for Exact Maximum Likelihood Estimation of Autoregressive-Moving Average Models by Means of Kalman Filtering. *Applied Statistics*, 29(3), 311–322.
+- Nixtla [StatsForecast](https://github.com/Nixtla/statsforecast) and [DatasetsForecast](https://github.com/Nixtla/datasetsforecast).
 
 ## License
 

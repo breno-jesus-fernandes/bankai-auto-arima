@@ -606,7 +606,90 @@ pub fn ch_estimate(x: &[f64], m: usize) -> usize {
     usize::from(chstat > ch_crit_val(s))
 }
 
-/// Estimate seasonal differencing order `D` matching `pmdarima.arima.nsdiffs`.
+/// Wang, Smith & Hyndman (2006) seasonal strength heuristic (`seasonal_test="seas"`),
+/// matching R `forecast::nsdiffs(..., test="seas")` and Nixtla `statsforecast`.
+///
+/// Decomposes the series into centered moving-average trend + seasonal subseries means + remainder,
+/// computes `F_s = max(0, 1 - Var(R) / Var(S + R))`, and returns 1 if `F_s > 0.64`.
+pub fn seas_strength_estimate(x: &[f64], m: usize) -> usize {
+    let n = x.len();
+    if m < 2 || n < 2 * m {
+        return 0;
+    }
+
+    // 1. Centered moving average trend (2xM for even m, M for odd m)
+    let half = m / 2;
+    let mut trend = vec![f64::NAN; n];
+    if m % 2 == 1 {
+        for t in half..(n - half) {
+            let mut s = 0.0;
+            for k in (t - half)..=(t + half) {
+                s += x[k];
+            }
+            trend[t] = s / (m as f64);
+        }
+    } else {
+        for t in half..(n - half) {
+            let mut s = 0.5 * (x[t - half] + x[t + half]);
+            for k in (t - half + 1)..(t + half) {
+                s += x[k];
+            }
+            trend[t] = s / (m as f64);
+        }
+    }
+
+    // 2. Detrended series and seasonal subseries means
+    let mut seas_sum = vec![0.0_f64; m];
+    let mut seas_cnt = vec![0_usize; m];
+    for t in 0..n {
+        if !trend[t].is_nan() {
+            let det = x[t] - trend[t];
+            seas_sum[t % m] += det;
+            seas_cnt[t % m] += 1;
+        }
+    }
+    let mut seas = vec![0.0_f64; m];
+    for i in 0..m {
+        if seas_cnt[i] > 0 {
+            seas[i] = seas_sum[i] / (seas_cnt[i] as f64);
+        }
+    }
+    let seas_mean = seas.iter().sum::<f64>() / (m as f64);
+    for v in &mut seas {
+        *v -= seas_mean;
+    }
+
+    // 3. Remainder R = x - trend - seasonal, and S + R = x - trend
+    let mut r_vals = Vec::with_capacity(n);
+    let mut sr_vals = Vec::with_capacity(n);
+    for t in 0..n {
+        if !trend[t].is_nan() {
+            let sr = x[t] - trend[t];
+            let r = sr - seas[t % m];
+            sr_vals.push(sr);
+            r_vals.push(r);
+        }
+    }
+    if r_vals.len() < 3 {
+        return 0;
+    }
+
+    let variance = |v: &[f64]| -> f64 {
+        let nf = v.len() as f64;
+        let mean = v.iter().sum::<f64>() / nf;
+        v.iter().map(|&a| (a - mean) * (a - mean)).sum::<f64>() / (nf - 1.0)
+    };
+
+    let var_r = variance(&r_vals);
+    let var_sr = variance(&sr_vals);
+    if var_sr <= 1e-18 || !var_sr.is_finite() {
+        return 0;
+    }
+    let strength = (1.0 - var_r / var_sr).max(0.0);
+    usize::from(strength > 0.64)
+}
+
+/// Estimate seasonal differencing order `D` matching `statsforecast` / R `forecast::nsdiffs`.
 pub fn nsdiffs(x: &[f64], m: usize, max_d: usize, test: &str) -> Result<usize, String> {
     if m < 2 {
         return Err(format!("m must be >= 2 for nsdiffs, got {m}"));
@@ -614,9 +697,9 @@ pub fn nsdiffs(x: &[f64], m: usize, max_d: usize, test: &str) -> Result<usize, S
     if x.is_empty() || max_d == 0 {
         return Ok(0);
     }
-    if test != "ocsb" && test != "ch" {
+    if test != "seas" && test != "ocsb" && test != "ch" {
         return Err(format!(
-            "unsupported nsdiffs test '{test}'; expected 'ocsb' or 'ch'"
+            "unsupported nsdiffs test '{test}'; expected 'seas', 'ocsb', or 'ch'"
         ));
     }
 
@@ -629,6 +712,7 @@ pub fn nsdiffs(x: &[f64], m: usize, max_d: usize, test: &str) -> Result<usize, S
     let mut d = 0_usize;
     while d < max_d {
         let est = match test {
+            "seas" => seas_strength_estimate(&cur, m),
             "ocsb" => ocsb_estimate(&cur, m, "aic", 3),
             "ch" => ch_estimate(&cur, m),
             _ => unreachable!(),

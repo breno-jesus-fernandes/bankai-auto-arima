@@ -132,6 +132,44 @@ pub fn normal_ppf(p: f64) -> f64 {
     }
 }
 
+/// Box-Cox forward transformation.
+#[inline]
+pub fn box_cox(y: &[f64], lambda: f64) -> Vec<f64> {
+    if lambda.abs() < 1e-12 {
+        y.iter().map(|&v| v.max(1e-12).ln()).collect()
+    } else {
+        y.iter()
+            .map(|&v| (v.max(1e-12).powf(lambda) - 1.0) / lambda)
+            .collect()
+    }
+}
+
+/// Inverse Box-Cox transformation with optional bias adjustment (`biasadj`).
+#[inline]
+pub fn inv_box_cox(y_t: f64, lambda: f64, fvar: Option<f64>) -> f64 {
+    let base = if lambda.abs() < 1e-12 {
+        y_t.exp()
+    } else {
+        let inner = lambda * y_t + 1.0;
+        if inner <= 0.0 {
+            0.0
+        } else {
+            inner.powf(1.0 / lambda)
+        }
+    };
+    match fvar {
+        Some(v) if v > 0.0 && v.is_finite() => {
+            if lambda.abs() < 1e-12 {
+                base * (1.0 + 0.5 * v)
+            } else {
+                let inner = (lambda * y_t + 1.0).max(1e-12);
+                base * (1.0 + v * (1.0 - lambda) / (2.0 * inner * inner))
+            }
+        }
+        _ => base,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

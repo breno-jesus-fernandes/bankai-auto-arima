@@ -1,36 +1,28 @@
-# Roadmap
+# Roadmap — v0.2 (Nixtla `StatsForecast` API & Pure-Rust Panel Engine)
 
-## Phase 0: Go/No-Go Spike (SARIMA Log-Likelihood)
-- [x] Implement structured/sparse SARIMA Kalman log-likelihood in pure Rust (no LAPACK).
-- [x] Validate numerical parity (`< 1e-8` error) against `statsmodels` SARIMAX on non-seasonal and seasonal `(0,1,2)(0,1,1)_12` models.
-- [x] Benchmark per-evaluation latency vs `statsmodels` (gate: `>= 3x` speedup — achieved 6.02x–13.61x).
+## Phase 1: Architecture Reset & CI/CD Pivot
+- [x] Bump version to `0.2.0a1` (`Cargo.toml` / `pyproject.toml`) and add `pandas>=2.0` core dependency.
+- [x] Update `AGENTS.md` and CI workflows (`parity` and `benchmark_gate` targeting Nixtla `statsforecast`).
 
-## Phase 1: Setup & Infrastructure
-- [x] Create `breno-jesus-fernandes/bankai-auto-arima` repository.
-- [x] Initialize Python (`uv`, Python >= 3.11) and Rust/PyO3 (`maturin`, `abi3-py311`) project.
-- [x] Set up CI/CD (`ci.yml` with 6-platform tests, `abi3-py311` wheels, parity job, benchmark gate; `security.yml` with `cargo-deny`, `pip-audit`, Dependency Review; Dependabot).
+## Phase 2: Fast Differenced Kalman Filter + CSS-ML Hybrid (Rust Core)
+- [x] Implement pure-Rust $O(n(p+q))$ Conditional Sum of Squares (`src/css.rs`) for `approximation=True` screening and fast CSS-ML warm starts.
+- [x] Implement differenced-series $r$-state Gardner-Harvey-Phillips sparse Kalman filter (`r = max(p + sP, q + sQ + 1)`) with undifferenced point forecasts and analytical prediction intervals (`level=[80, 95]`).
+- [x] Add drift (`allowdrift`), mean (`allowmean`), Box-Cox (`blambda`, `biasadj`), and STL seasonal strength heuristic (`seasonal_test="seas"`).
 
-## Phase 2: Rust Core
-- [x] Differencing and stationarity/seasonality tests (`KPSS`, `ADF`, `PP`, `OCSB`, `CH`).
-- [x] Full SARIMAX Kalman filter (exogenous `X`, trend/intercept, missing values, forecasting + confidence intervals).
-- [x] Pure-Rust L-BFGS optimizer with stationarity/invertibility parameter transforms.
-- [x] Information criteria (`AIC`, `AICc`, `BIC`, `HQIC`).
+## Phase 3: Zero-Copy Multi-Series Panel Engine (Rust + Rayon)
+- [x] Implement zero-copy flattened panel ingestion `(y_flat: &[f64], indptr: &[usize])` in `src/panel.rs`.
+- [x] Parallelize `AutoARIMA` fitting and forecasting across all series using Rayon shared-memory threads (zero Python IPC / pickling).
+- [x] Align stepwise search with R `forecast::auto.arima` / `statsforecast` (`ic="aicc"` default, `nmodels=94`, `approximation` auto-heuristic).
 
-## Phase 3: Model Search
-- [x] Deterministic stepwise search matching `pmdarima` (including tie-breaking and `StepwiseContext`).
-- [x] Grid search and random search.
-- [x] Parallel candidate evaluation (`n_jobs`) via Rayon with GIL released.
+## Phase 4: Nixtla `StatsForecast`-Compatible Python API
+- [x] Remove legacy `pmdarima` API modules (`ARIMA`, `auto_arima`, `Pipeline`, `StepwiseContext`).
+- [x] Implement `AutoARIMA` (`fit`, `predict`, `predict_in_sample`, `forecast`) and `StatsForecast` (`fit`, `predict`, `forecast`, `cross_validation`) over `(unique_id, ds, y)` DataFrames.
+- [x] Expand TDD test suite across Rust and Python for high code coverage (95% Python coverage).
 
-## Phase 4: Python API (`pmdarima` Drop-in)
-- [x] `ARIMA` class (`fit`, `predict`, `predict_in_sample`, `update`, `aic`/`aicc`/`bic`/`hqic`, `params`, `conf_int`, `resid`, `summary`, `to_dict`, pickle).
-- [x] `auto_arima(...)` with full 40-parameter signature.
-- [x] `AutoARIMA` (sklearn-compatible), `Pipeline`, `StepwiseContext`, `ndiffs`/`nsdiffs`.
-- [x] On-demand `summary()` / `arima_res_` via optional `statsmodels` and automatic fallback to `pmdarima` for unsupported kwargs.
+## Phase 5: Foresight / M-Competition Benchmarks & Notebook
+- [x] Benchmark `bankai-auto-arima` vs Nixtla `statsforecast` on RAM-safe subsets of M3 (`Monthly`, `Quarterly`), M4 (`Monthly`), and `TourismSmall` via `datasetsforecast`.
+- [x] Record speedup and sMAPE accuracy in `benchmarks/RESULTS.md`, `notebooks/benchmark_foresight_m3_m4.ipynb`, and `README.md`.
 
-## Phase 5: Parity & Benchmarks
-- [x] Port `pmdarima` compatibility and edge-case test suite.
-- [x] Validate multi-series parity and benchmark against `pmdarima` and `statsmodels`.
-- [x] Publish reproducible benchmark notebook (`notebooks/benchmark_auto_arima.ipynb`) and `benchmarks/RESULTS.md`.
-
-## Phase 6: Alpha Release
-- [x] Publish `v0.1.0a1` to PyPI via Trusted Publishing.
+## Phase 6: Release `v0.2.0a1`
+- [x] Verify all unit tests, parity tests, `cargo deny`, and `ci_gate.py` pass locally and on CI.
+- [x] Tag and publish `v0.2.0a1` to PyPI via Trusted Publishing.
