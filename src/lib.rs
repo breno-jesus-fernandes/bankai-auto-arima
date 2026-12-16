@@ -1,13 +1,11 @@
 pub mod companion_kalman;
 pub mod css;
 pub mod fast_arima;
-pub mod fit;
 pub mod kalman;
 pub mod linalg;
 pub mod optimizer;
 pub mod panel;
 pub mod sarima;
-pub mod search;
 pub mod stationarity;
 pub mod transforms;
 

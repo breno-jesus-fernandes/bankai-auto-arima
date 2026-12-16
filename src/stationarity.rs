@@ -728,3 +728,159 @@ pub fn nsdiffs(x: &[f64], m: usize, max_d: usize, test: &str) -> Result<usize, S
     }
     Ok(d)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pseudo_noise(n: usize) -> Vec<f64> {
+        let mut x = Vec::with_capacity(n);
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        for _ in 0..n {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u = ((state >> 11) as f64) / ((1u64 << 53) as f64) - 0.5;
+            x.push(u * 2.0);
+        }
+        x
+    }
+
+    fn random_walk(n: usize) -> Vec<f64> {
+        let eps = pseudo_noise(n);
+        let mut rw = Vec::with_capacity(n);
+        let mut acc = 10.0;
+        for e in eps {
+            acc += e;
+            rw.push(acc);
+        }
+        rw
+    }
+
+    fn strong_seasonal(n: usize, m: usize) -> Vec<f64> {
+        let eps = pseudo_noise(n);
+        (0..n)
+            .map(|t| {
+                100.0
+                    + 0.3 * (t as f64)
+                    + 25.0 * (2.0 * PI * (t as f64) / (m as f64)).sin()
+                    + 10.0 * (4.0 * PI * (t as f64) / (m as f64)).cos()
+                    + 0.2 * eps[t]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn diff_handles_lags_orders_and_short_inputs() {
+        let x = [1.0, 3.0, 6.0, 10.0, 15.0];
+        assert_eq!(diff(&x, 1, 0), x.to_vec());
+        assert_eq!(diff(&x, 0, 1), x.to_vec());
+        assert_eq!(diff(&x, 1, 1), vec![2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(diff(&x, 1, 2), vec![1.0, 1.0, 1.0]);
+        assert_eq!(diff(&x, 2, 1), vec![5.0, 7.0, 9.0]);
+        assert!(diff(&x, 10, 1).is_empty());
+    }
+
+    #[test]
+    fn approx_rule2_clamps_and_interpolates_unsorted_points() {
+        assert!(approx_rule2(&[], &[], 1.0).is_nan());
+        assert_eq!(approx_rule2(&[2.0], &[5.0], 10.0), 5.0);
+        // Descending x (like KPSS critical value table)
+        let x = [0.739, 0.574, 0.463, 0.347];
+        let y = [0.01, 0.025, 0.05, 0.10];
+        assert!((approx_rule2(&x, &y, 0.1) - 0.10).abs() < 1e-12);
+        assert!((approx_rule2(&x, &y, 1.0) - 0.01).abs() < 1e-12);
+        let mid = approx_rule2(&x, &y, 0.5185);
+        assert!(mid > 0.025 && mid < 0.05);
+        // Duplicate x points
+        assert_eq!(approx_rule2(&[1.0, 1.0, 2.0], &[3.0, 4.0, 5.0], 1.0), 3.0);
+    }
+
+    #[test]
+    fn kpss_adf_and_pp_distinguish_stationary_from_random_walk() {
+        let stat = pseudo_noise(120);
+        let rw = random_walk(120);
+
+        // KPSS level & trend, short & long lags
+        let (p_stat, diff_stat) = kpss_should_diff(&stat, 0.05, false, true);
+        let (p_rw, diff_rw) = kpss_should_diff(&rw, 0.05, false, true);
+        assert!(p_stat >= 0.05 && !diff_stat);
+        assert!(p_rw < 0.05 && diff_rw);
+        let (p_trend, _) = kpss_should_diff(&rw, 0.05, true, false);
+        assert!(p_trend.is_finite());
+        assert!(kpss_should_diff(&[], 0.05, false, true).0.is_nan());
+        assert!(kpss_should_diff(&[5.0; 20], 0.05, false, true).0.is_nan());
+
+        // ADF
+        let (p_adf_stat, diff_adf_stat) = adf_should_diff(&stat, 0.05, None);
+        let (p_adf_rw, diff_adf_rw) = adf_should_diff(&rw, 0.05, Some(2));
+        assert!(p_adf_stat <= 0.05 && !diff_adf_stat);
+        assert!(p_adf_rw > 0.05 && diff_adf_rw);
+        assert!(adf_should_diff(&[1.0, 2.0], 0.05, None).0.is_nan());
+        assert!(adf_should_diff(&[1.0; 10], 0.05, Some(8)).0.is_nan());
+
+        // Phillips-Perron (short & long)
+        let (p_pp_stat, diff_pp_stat) = pp_should_diff(&stat, 0.05, true);
+        let (p_pp_rw, diff_pp_rw) = pp_should_diff(&rw, 0.05, false);
+        assert!(p_pp_stat <= 0.05 && !diff_pp_stat);
+        assert!(p_pp_rw > 0.05 && diff_pp_rw);
+        assert!(pp_should_diff(&[1.0, 2.0], 0.05, true).0.is_nan());
+    }
+
+    #[test]
+    fn ndiffs_works_across_all_tests_and_edge_cases() {
+        let stat = pseudo_noise(120);
+        let rw = random_walk(120);
+
+        for test in ["kpss", "adf", "pp"] {
+            assert_eq!(ndiffs(&stat, 0.05, test, 2).unwrap(), 0);
+            assert!(ndiffs(&rw, 0.05, test, 2).unwrap() >= 1);
+        }
+        assert_eq!(ndiffs(&[], 0.05, "kpss", 2).unwrap(), 0);
+        assert_eq!(ndiffs(&rw, 0.05, "kpss", 0).unwrap(), 0);
+        assert_eq!(ndiffs(&[7.0; 50], 0.05, "kpss", 2).unwrap(), 0);
+        assert!(ndiffs(&rw, 0.05, "invalid", 2).is_err());
+    }
+
+    #[test]
+    fn nsdiffs_seas_ocsb_and_ch_detect_seasonality_and_handle_edges() {
+        let seas12 = strong_seasonal(120, 12);
+        let seas7 = strong_seasonal(70, 7); // odd season length
+        let flat = pseudo_noise(120);
+
+        // Seasonal strength (even & odd m)
+        assert_eq!(seas_strength_estimate(&seas12, 12), 1);
+        assert_eq!(seas_strength_estimate(&seas7, 7), 1);
+        assert_eq!(seas_strength_estimate(&flat, 12), 0);
+        assert_eq!(seas_strength_estimate(&[1.0; 30], 12), 0);
+        assert_eq!(seas_strength_estimate(&[1.0, 2.0], 12), 0);
+
+        // OCSB across lag methods (aic, bic, aicc, fixed) & edge cases
+        let _ = ocsb_estimate(&seas12, 12, "aic", 3);
+        let _ = ocsb_estimate(&seas12, 12, "bic", 2);
+        let _ = ocsb_estimate(&seas12, 12, "aicc", 2);
+        let _ = ocsb_estimate(&seas12, 12, "fixed", 2);
+        assert_eq!(ocsb_estimate(&[], 12, "aic", 3), 0);
+        assert_eq!(ocsb_estimate(&seas12, 1, "aic", 3), 0);
+        assert_eq!(ocsb_estimate(&[1.0; 10], 12, "aic", 3), 0);
+
+        // Canova-Hansen & critical values across m
+        let _ = ch_estimate(&seas12, 12);
+        assert_eq!(ch_estimate(&[1.0; 30], 12), 0);
+        assert_eq!(ch_estimate(&seas12[..10], 12), 0);
+        assert!(ch_crit_val(4) > 0.0);
+        assert!(ch_crit_val(24) > 5.0);
+        assert!(ch_crit_val(52) > 10.0);
+        assert!(ch_crit_val(365) > 65.0);
+        assert!(ch_crit_val(16) > 0.0);
+
+        // nsdiffs dispatch & error handling
+        assert_eq!(nsdiffs(&seas12, 12, 1, "seas").unwrap(), 1);
+        assert_eq!(nsdiffs(&flat, 12, 1, "seas").unwrap(), 0);
+        assert!(nsdiffs(&seas12, 12, 1, "ocsb").unwrap() <= 1);
+        assert!(nsdiffs(&seas12, 12, 1, "ch").unwrap() <= 1);
+        assert_eq!(nsdiffs(&[], 12, 1, "seas").unwrap(), 0);
+        assert_eq!(nsdiffs(&seas12, 12, 0, "seas").unwrap(), 0);
+        assert_eq!(nsdiffs(&[3.0; 40], 12, 1, "seas").unwrap(), 0);
+        assert!(nsdiffs(&seas12, 1, 1, "seas").is_err());
+        assert!(nsdiffs(&seas12, 12, 1, "unknown").is_err());
+    }
+}

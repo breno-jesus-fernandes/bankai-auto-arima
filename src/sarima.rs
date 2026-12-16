@@ -462,4 +462,48 @@ mod tests {
         assert_eq!(ss.r_nz.len(), 6);
         assert_eq!(ss.loglikelihood_burn, 28);
     }
+
+    #[test]
+    fn trend_parsing_eval_and_error_validation() {
+        assert_eq!(Trend::parse("n").unwrap().k_trend(), 0);
+        assert_eq!(Trend::parse("c").unwrap().k_trend(), 1);
+        assert_eq!(Trend::parse("t").unwrap().k_trend(), 1);
+        assert_eq!(Trend::parse("ct").unwrap().k_trend(), 2);
+        assert!(Trend::parse("invalid").is_err());
+
+        assert_eq!(Trend::None.eval(&[], 5), 0.0);
+        assert_eq!(Trend::Constant.eval(&[2.5], 5), 2.5);
+        assert_eq!(Trend::Linear.eval(&[0.5], 5), 3.0);
+        assert_eq!(Trend::ConstantLinear.eval(&[1.0, 0.5], 5), 4.0);
+
+        // Invalid seasonal order (s < 2 when seasonal terms > 0)
+        let bad = SarimaOrder::new((1, 0, 0), (1, 0, 0, 1));
+        assert!(bad.is_err());
+        assert!(!bad.unwrap_err().to_string().is_empty());
+
+        // Invalid param lengths and sigma2
+        let ord = SarimaOrder::new((1, 0, 1), (0, 0, 0, 0)).unwrap();
+        assert!(SarimaStateSpace::build(ord, &[], &[0.2], &[], &[], 1.0, false).is_err());
+        assert!(SarimaStateSpace::build(ord, &[0.5], &[], &[], &[], 1.0, false).is_err());
+        assert!(SarimaStateSpace::build(ord, &[0.5], &[0.2], &[], &[], -1.0, false).is_err());
+        assert!(
+            SarimaStateSpace::build_full(
+                ord,
+                &[0.5],
+                &[0.2],
+                &[],
+                &[],
+                1.0,
+                false,
+                true,
+                Trend::Constant,
+                &[],
+            )
+            .is_err()
+        );
+        // Display impls for all error variants
+        let _ = SarimaError::EmptySeries.to_string();
+        let _ = SarimaError::InvalidSigma2(-1.0).to_string();
+        let _ = SarimaError::NumericalFailure("x".into()).to_string();
+    }
 }

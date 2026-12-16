@@ -192,5 +192,35 @@ mod tests {
     fn normal_ppf_matches_95_percent_critical_value() {
         let z = normal_ppf(0.975);
         assert!((z - 1.959_963_984_540_054).abs() < 1e-8);
+        // Lower and upper tails + boundaries
+        assert!((normal_ppf(0.01) + 2.326_347_874_040_840_8).abs() < 1e-8);
+        assert!((normal_ppf(0.99) - 2.326_347_874_040_840_8).abs() < 1e-8);
+        assert!(normal_ppf(0.0).is_infinite() && normal_ppf(0.0).is_sign_negative());
+        assert!(normal_ppf(1.0).is_infinite() && normal_ppf(1.0).is_sign_positive());
+    }
+
+    #[test]
+    fn constrain_empty_ar_ma_and_box_cox_roundtrips() {
+        assert!(constrain_stationary_univariate(&[]).is_empty());
+        assert!(unconstrain_stationary_univariate(&[]).is_empty());
+        let ar = constrain_ar(&[0.5]);
+        let ma = constrain_ma(&[0.5]);
+        assert!((ar[0] + ma[0]).abs() < 1e-14);
+
+        let y = [1.0, 4.0, 9.0, 16.0];
+        // lambda == 0 (log / exp)
+        let bc0 = box_cox(&y, 0.0);
+        for (&orig, &t) in y.iter().zip(bc0.iter()) {
+            assert!((inv_box_cox(t, 0.0, None) - orig).abs() < 1e-12);
+            assert!(inv_box_cox(t, 0.0, Some(0.1)) > orig);
+        }
+        // lambda == 0.5
+        let bc_half = box_cox(&y, 0.5);
+        for (&orig, &t) in y.iter().zip(bc_half.iter()) {
+            assert!((inv_box_cox(t, 0.5, None) - orig).abs() < 1e-12);
+            assert!(inv_box_cox(t, 0.5, Some(0.2)) > orig);
+        }
+        // Clamped non-positive inner value
+        assert_eq!(inv_box_cox(-10.0, 0.5, None), 0.0);
     }
 }

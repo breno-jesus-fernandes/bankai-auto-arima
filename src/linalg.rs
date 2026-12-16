@@ -411,5 +411,90 @@ mod tests {
         let p = solve_discrete_lyapunov(&[phi], &[sigma2], 1).unwrap();
         let expected = sigma2 / (1.0 - phi * phi);
         assert!((p[0] - expected).abs() < 1e-13);
+
+        // 2x2 companion matrix Lyapunov check: P = T P T^T + Q
+        let t = [0.5, 1.0, -0.2, 0.0];
+        let q = [1.0, 0.0, 0.0, 0.0];
+        let p2 = solve_discrete_lyapunov(&t, &q, 2).unwrap();
+        // Verify P - T P T^T == Q
+        let tp = [
+            t[0] * p2[0] + t[1] * p2[2],
+            t[0] * p2[1] + t[1] * p2[3],
+            t[2] * p2[0] + t[3] * p2[2],
+            t[2] * p2[1] + t[3] * p2[3],
+        ];
+        let tpt = [
+            tp[0] * t[0] + tp[1] * t[1],
+            tp[0] * t[2] + tp[1] * t[3],
+            tp[2] * t[0] + tp[3] * t[1],
+            tp[2] * t[2] + tp[3] * t[3],
+        ];
+        for i in 0..4 {
+            assert!((p2[i] - tpt[i] - q[i]).abs() < 1e-11);
+        }
+        assert!(solve_discrete_lyapunov(&[], &[], 0).is_none());
+        assert!(solve_discrete_lyapunov(&[2.0], &[1.0], 1).is_none());
+    }
+
+    #[test]
+    fn ols_qr_criteria_and_singular_inputs() {
+        let x = [1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0, 1.0, 5.0];
+        let y = [2.1, 4.9, 8.2, 10.8, 14.1, 16.9];
+        let res = ols_qr(&x, &y, 6, 2).unwrap();
+        assert!(res.llf().is_finite());
+        assert!(res.aic().is_finite());
+        assert!(res.bic().is_finite());
+        assert!(res.aicc() > res.aic());
+        // Exact-fit SSR == 0 returns +inf llf and n <= p+1 gives +inf aicc
+        let mut exact = ols_qr(&[1.0, 0.0, 1.0, 1.0], &[1.0, 2.0], 2, 2).unwrap();
+        assert!(exact.aicc().is_infinite());
+        exact.ssr = 0.0;
+        assert!(exact.llf().is_infinite());
+        // Invalid shapes / rank-deficient design
+        assert!(ols_qr(&[], &[], 0, 0).is_none());
+        assert!(ols_qr(&[1.0, 1.0, 1.0, 1.0], &[1.0, 2.0], 2, 2).is_none());
+    }
+
+    #[test]
+    fn solve_linear_and_invert_matrix_handle_pivoting_and_singularity() {
+        // Requires row pivoting (a[0,0] == 0)
+        let a = [0.0, 2.0, 1.0, 1.0, -2.0, -3.0, -1.0, 1.0, 2.0];
+        let b = [-8.0, 0.0, 3.0];
+        let x = solve_linear(&a, &b, 3).unwrap();
+        assert!((x[0] - (-4.0)).abs() < 1e-12);
+        assert!((x[1] - (-5.0)).abs() < 1e-12);
+        assert!((x[2] - 2.0).abs() < 1e-12);
+
+        let inv = invert_matrix(&a, 3).unwrap();
+        // Verify A * inv == I
+        for i in 0..3 {
+            for j in 0..3 {
+                let mut dot = 0.0;
+                for k in 0..3 {
+                    dot += a[i * 3 + k] * inv[k * 3 + j];
+                }
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!((dot - expected).abs() < 1e-12);
+            }
+        }
+
+        // Singular / invalid inputs
+        assert!(solve_linear(&[], &[], 0).is_none());
+        assert!(solve_linear(&[1.0, 2.0, 2.0, 4.0], &[1.0, 2.0], 2).is_none());
+        assert!(invert_matrix(&[], 0).is_none());
+        assert!(invert_matrix(&[1.0, 2.0, 2.0, 4.0], 2).is_none());
+    }
+
+    #[test]
+    fn min_abs_eigenvalue_symmetric_recovers_exact_spectrum() {
+        assert_eq!(min_abs_eigenvalue_symmetric(&[], 0), 0.0);
+        assert_eq!(min_abs_eigenvalue_symmetric(&[-3.5], 1), 3.5);
+        // Symmetric 3x3 with eigenvalues 1, 2, 5
+        // [[3, 1, 0], [1, 3, 0], [0, 0, 1]] -> eigenvalues 1, 2, 4
+        let m = [3.0, 1.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0];
+        assert!((min_abs_eigenvalue_symmetric(&m, 3) - 1.0).abs() < 1e-12);
+        // Singular rank-1 symmetric matrix -> min |eig| == 0
+        let singular = [1.0, 2.0, 2.0, 4.0];
+        assert!(min_abs_eigenvalue_symmetric(&singular, 2) < 1e-12);
     }
 }

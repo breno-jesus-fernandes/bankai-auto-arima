@@ -245,7 +245,7 @@ jobs:
         run: uv run --no-sync pytest -q --cov=bankai_auto_arima --cov-report=xml:coverage-python.xml
 
       - name: Run Rust tests with coverage
-        run: uv run --no-sync cargo llvm-cov --lcov --output-path coverage-rust.lcov
+        run: uv run --no-sync cargo llvm-cov --ignore-filename-regex 'src/lib\.rs' --lcov --output-path coverage-rust.lcov
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

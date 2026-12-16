@@ -103,3 +103,38 @@ def test_statsforecast_validation_errors():
         sf.forecast_fitted_values()
     with pytest.raises(KeyError, match="unique_id"):
         sf.fit(pd.DataFrame({"a": [1, 2], "ds": [1, 2], "y": [1.0, 2.0]}))
+    with pytest.raises(TypeError, match="pandas DataFrame"):
+        sf.fit("not_a_df")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="empty"):
+        sf.fit(pd.DataFrame(columns=["unique_id", "ds", "y"]))
+    with pytest.raises(ValueError, match="df must be provided"):
+        sf.forecast(h=3)
+    with pytest.raises(ValueError, match="df must be provided"):
+        sf.cross_validation(h=3)
+
+    df_ok = _make_panel_df(n_series=2, n_obs=30, freq="MS")
+    sf.fit(df_ok)
+    with pytest.raises(ValueError, match="positive integer"):
+        sf.predict(h=0)
+    with pytest.raises(ValueError, match="positive integer"):
+        sf.forecast(h=0, df=df_ok)
+    with pytest.raises(ValueError, match="positive integers"):
+        sf.cross_validation(h=0, df=df_ok)
+    with pytest.raises(ValueError, match="No valid cross-validation"):
+        sf.cross_validation(h=28, df=df_ok, n_windows=1)
+
+
+def test_statsforecast_staggered_end_dates():
+    dates_a = pd.date_range("2020-01-01", periods=36, freq="MS")
+    dates_b = pd.date_range("2020-06-01", periods=36, freq="MS")
+    df = pd.concat(
+        [
+            pd.DataFrame({"unique_id": "A", "ds": dates_a, "y": np.linspace(10.0, 40.0, 36)}),
+            pd.DataFrame({"unique_id": "B", "ds": dates_b, "y": np.linspace(20.0, 50.0, 36)}),
+        ],
+        ignore_index=True,
+    )
+    sf = StatsForecast(models=[AutoARIMA(season_length=1, max_p=1, max_q=1)], freq="MS", n_jobs=1)
+    fc = sf.forecast(h=3, df=df)
+    assert fc.loc[fc["unique_id"] == "A", "ds"].iloc[0] == pd.Timestamp("2023-01-01")
+    assert fc.loc[fc["unique_id"] == "B", "ds"].iloc[0] == pd.Timestamp("2023-06-01")

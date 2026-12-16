@@ -160,5 +160,15 @@ mod tests {
         for (a, b) in serial.means.iter().zip(parallel.means.iter()) {
             assert!((a - b).abs() < 1e-12);
         }
+
+        // Single-series panel + explicit n_jobs=2 thread pool + return_fitted=false
+        let single =
+            panel_fit_predict(&y_flat[..48], &[0, 48], 3, &[], &cfg, 2, false).unwrap();
+        assert_eq!(single.means.len(), 3);
+        assert!(single.fitted.is_empty());
+
+        // Error paths on invalid indptr
+        assert!(panel_fit(&y_flat, &[0], &cfg, 1).is_err());
+        assert!(panel_fit(&y_flat, &[0, y_flat.len() + 10], &cfg, 1).is_err());
     }
 }

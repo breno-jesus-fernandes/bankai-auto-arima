@@ -1075,5 +1075,70 @@ mod tests {
             assert!(means[i] < intervals[i * 4 + 1]); // mean < hi-80
             assert!(intervals[i * 4 + 1] < intervals[i * 4 + 3]); // hi-80 < hi-95
         }
+        // Zero horizon returns empty vectors cleanly
+        let (m0, ci0) = model.predict(0, &[95.0]);
+        assert!(m0.is_empty() && ci0.is_empty());
+    }
+
+    #[test]
+    fn fast_auto_arima_covers_grid_boxcox_ic_stationary_and_edges() {
+        assert!(matches!(FastIc::parse("aic"), Ok(FastIc::Aic)));
+        assert!(matches!(FastIc::parse("aicc"), Ok(FastIc::Aicc)));
+        assert!(matches!(FastIc::parse("bic"), Ok(FastIc::Bic)));
+        assert!(FastIc::parse("hqic").is_err());
+
+        // Empty series errors; very short series falls back cleanly to mean model
+        let default_cfg = FastAutoArimaConfig::default();
+        assert!(fit_auto_arima_single(&[], &default_cfg, false).is_err());
+        let short_m = fit_auto_arima_single(&[1.0, 2.0, 3.0], &default_cfg, false).unwrap();
+        assert_eq!(short_m.order, (0, 0, 0));
+
+        // Constant series (degenerate fallback)
+        let const_y = vec![42.0; 30];
+        let cm = fit_auto_arima_single(&const_y, &default_cfg, false).unwrap();
+        let (c_fc, _) = cm.predict(3, &[]);
+        assert!(c_fc.iter().all(|&v| (v - 42.0).abs() < 1e-6));
+
+        // Grid search + parallel candidates + BIC + stationary + Box-Cox + biasadj + truncate
+        let y: Vec<f64> = (0..60)
+            .map(|t| 10.0 + 0.1 * (t as f64) + ((t * 13) % 7) as f64 * 0.25)
+            .collect();
+        let grid_cfg = FastAutoArimaConfig {
+            stationary: true,
+            seasonal: false,
+            stepwise: false,
+            ic: FastIc::Bic,
+            max_p: 2,
+            max_q: 1,
+            max_order: 2,
+            blambda: Some(0.5),
+            biasadj: true,
+            truncate: Some(45),
+            approximation: Some(false),
+            allowmean: true,
+            allowdrift: false,
+            ..FastAutoArimaConfig::default()
+        };
+        let gm = fit_auto_arima_single(&y, &grid_cfg, true).unwrap();
+        let (g_fc, g_ci) = gm.predict(4, &[80.0]);
+        assert_eq!(g_fc.len(), 4);
+        assert_eq!(g_ci.len(), 8);
+        assert!(g_fc.iter().all(|v| v.is_finite() && *v > 0.0));
+
+        // AIC + lambda=0 (log Box-Cox) without biasadj + explicit d=1
+        let aic_cfg = FastAutoArimaConfig {
+            d: Some(1),
+            seasonal: false,
+            ic: FastIc::Aic,
+            max_p: 1,
+            max_q: 1,
+            blambda: Some(0.0),
+            biasadj: false,
+            allowdrift: true,
+            ..FastAutoArimaConfig::default()
+        };
+        let am = fit_auto_arima_single(&y, &aic_cfg, false).unwrap();
+        let (a_fc, _) = am.predict(3, &[]);
+        assert!(a_fc.iter().all(|v| v.is_finite() && *v > 0.0));
     }
 }
