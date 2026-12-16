@@ -31,7 +31,9 @@ impl CssWorkspace {
 /// Evaluate Conditional Sum of Squares log-likelihood and `sigma2_hat` on a differenced
 /// (and already mean/drift-adjusted) series `w`.
 ///
-/// Returns `(llf_css, sigma2_hat)`.
+/// Scales the Gaussian log-likelihood to the full differenced series length `n`
+/// (matching R `arima_css` / `statsforecast`) so higher AR/SAR orders never artificially
+/// lower `-2 * llf` by dropping initial observations.
 pub fn css_loglike_with_workspace(
     w: &[f64],
     ar: &[f64],
@@ -116,7 +118,8 @@ pub fn css_loglike_with_workspace(
         return (f64::NEG_INFINITY, f64::NAN);
     }
 
-    let llf = -0.5 * nf * (LN_2PI + sigma2.ln() + 1.0);
+    // Comparable sample size scaling (`n`, not `n_eff`)
+    let llf = -0.5 * (n as f64) * (LN_2PI + sigma2.ln() + 1.0);
     (llf, sigma2)
 }
 
@@ -147,5 +150,27 @@ mod tests {
             css_loglike_with_workspace(&w, &[], &[-0.5, 0.2], &[], &[-0.4], 12, &mut ws);
         assert!(llf.is_finite());
         assert!(s2 > 0.0);
+    }
+
+    #[test]
+    fn css_does_not_reward_higher_ar_order_by_dropping_obs() {
+        let w: Vec<f64> = (0..69)
+            .map(|i| (((i * 37 + 11) % 29) as f64 - 14.0) * 0.2)
+            .collect();
+        let mut ws = CssWorkspace::new(w.len());
+        let (ll_0, _) = css_loglike_with_workspace(&w, &[], &[], &[], &[], 0, &mut ws);
+        let (ll_big, _) = css_loglike_with_workspace(
+            &w,
+            &[0.01, 0.0, 0.0, 0.0, 0.0],
+            &[],
+            &[0.01, 0.0],
+            &[],
+            12,
+            &mut ws,
+        );
+        assert!(
+            ll_big < ll_0 + 5.0,
+            "CSS artificially rewarded dropping observations: ll_0={ll_0}, ll_big={ll_big}"
+        );
     }
 }

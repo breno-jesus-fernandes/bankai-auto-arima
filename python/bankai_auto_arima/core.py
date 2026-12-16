@@ -62,10 +62,13 @@ def _generate_future_ds(last_ds: np.ndarray, h: int, freq: str | int) -> np.ndar
         return (base + steps[None, :]).reshape(-1)
 
     offset = pd.tseries.frequencies.to_offset(freq)
-    out = []
-    for ts in pd.to_datetime(last_ds):
-        out.append(pd.date_range(start=ts + offset, periods=h, freq=offset))
-    return pd.DatetimeIndex(np.concatenate([idx.to_numpy() for idx in out])).to_numpy()
+    ts_all = pd.to_datetime(last_ds)
+    # Fast-path when all series end on the same timestamp (common in aligned panels)
+    if n_series > 1 and bool((ts_all == ts_all[0]).all()):
+        single = pd.date_range(start=ts_all[0] + offset, periods=h, freq=offset).to_numpy()
+        return np.tile(single, n_series)
+    out = [pd.date_range(start=ts + offset, periods=h, freq=offset).to_numpy() for ts in ts_all]
+    return np.concatenate(out)
 
 
 class StatsForecast:

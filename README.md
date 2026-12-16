@@ -14,9 +14,9 @@
 
 Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** with a native pure-Rust core (no LAPACK) and a **Nixtla `StatsForecast`-style DataFrame API** (`unique_id`, `ds`, `y`). All differencing, seasonal/unit-root tests, $O(n(p+q))$ CSS screening, differenced $r$-state sparse Kalman MLE, L-BFGS optimization, forecasting, and multi-series panel parallelism run in Rust (`PyO3` + `rust-numpy` zero-copy arrays + `Rayon`) with the GIL released.
 
-In the [Foresight / M-Competition benchmarks](benchmarks/RESULTS.md) against warmed-up Nixtla `statsforecast` (`n_jobs=-1`, 50-series RAM-safe subsets), `bankai-auto-arima` ran **3.52× faster** on **M3-Monthly** (`2.11s` vs `7.44s`, sMAPE `8.46%` vs `8.60%`), **15.37× faster** on **M3-Quarterly** (`0.32s` vs `4.88s`), **3.58× faster** on **M4-Monthly** (`3.94s` vs `14.12s`), and **10.67× faster** on **TourismSmall** (`0.36s` vs `3.87s`, sMAPE `29.53%` vs `29.80%`). Speedup depends on the hardware used.
+In the [Foresight / M-Competition benchmarks](benchmarks/RESULTS.md) against warmed-up Nixtla `statsforecast` (`n_jobs=-1`, 50-series RAM-safe subsets), `bankai-auto-arima` ran **4.19× faster** on **M3-Monthly** (`1.70s` vs `7.14s`, sMAPE `8.58%` vs `8.60%`), **19.77× faster** on **M3-Quarterly** (`0.23s` vs `4.53s`), **14.70× faster** on **M4-Monthly** (`1.01s` vs `14.89s`), and **12.60× faster** on **TourismSmall** (`0.33s` vs `4.15s`, sMAPE `29.53%` vs `29.80%`). Speedup depends on the hardware used.
 
-⚠️ Bankai Auto ARIMA is currently in Alpha (`0.2.0a1`). The API may change.
+⚠️ Bankai Auto ARIMA is currently in Alpha (`0.2.0a2`). The API may change.
 
 ## Install
 

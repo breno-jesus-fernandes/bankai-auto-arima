@@ -8,10 +8,9 @@ use std::collections::HashSet;
 
 use rayon::prelude::*;
 
+use crate::companion_kalman::CompanionWorkspace;
 use crate::css::{CssWorkspace, css_loglike_with_workspace};
-use crate::kalman::{
-    KalmanWorkspace, kalman_filter_full, kalman_forecast, sarimax_loglike_with_workspace,
-};
+use crate::kalman::{kalman_filter_full, kalman_forecast};
 use crate::optimizer::{LbfgsConfig, minimize_lbfgs};
 use crate::sarima::{
     SarimaError, SarimaOrder, SarimaStateSpace, Trend, multiply_ar_polynomials,
@@ -460,9 +459,10 @@ fn fit_differenced_candidate(
         });
     }
 
-    // Stage 2: Exact r-state differenced concentrated Kalman MLE warm-started from CSS!
+    // Stage 2: Exact r-state differenced concentrated Companion Kalman MLE warm-started from CSS!
+    // Zero per-evaluation heap allocations inside the L-BFGS loop.
     let arma_order = SarimaOrder::new((spec.p, 0, spec.q), (spec.sp, 0, spec.sq, s_eff)).ok()?;
-    let mut kf_ws = KalmanWorkspace::new(arma_order.k_states());
+    let mut comp_ws = CompanionWorkspace::new(arma_order.k_states());
 
     let ml_cfg = LbfgsConfig {
         max_iter: max_iter.min(40),
@@ -474,22 +474,7 @@ fn fit_differenced_candidate(
 
     let ml_res = minimize_lbfgs(&css_res.x, ml_cfg, |u| {
         let (ar, ma, sar, sma) = unpack(u);
-        let ss = match SarimaStateSpace::build_full(
-            arma_order,
-            &ar,
-            &ma,
-            &sar,
-            &sma,
-            1.0,
-            true,
-            true,
-            Trend::None,
-            &[],
-        ) {
-            Ok(s) => s,
-            Err(_) => return f64::INFINITY,
-        };
-        let (llf, _) = sarimax_loglike_with_workspace(&w_adj, None, &ss, true, &mut kf_ws);
+        let (llf, _) = comp_ws.loglike_concentrated(&w_adj, &ar, &ma, &sar, &sma, s_eff);
         if llf.is_finite() {
             -llf / n_scale
         } else {
@@ -498,22 +483,9 @@ fn fit_differenced_candidate(
     });
 
     let (ar, ma, sar, sma) = unpack(&ml_res.x);
-    let ss_unit = SarimaStateSpace::build_full(
-        arma_order,
-        &ar,
-        &ma,
-        &sar,
-        &sma,
-        1.0,
-        true,
-        true,
-        Trend::None,
-        &[],
-    )
-    .ok()?;
 
     if !compute_full_state {
-        let (llf, sigma2) = sarimax_loglike_with_workspace(&w_adj, None, &ss_unit, true, &mut kf_ws);
+        let (llf, sigma2) = comp_ws.loglike_concentrated(&w_adj, &ar, &ma, &sar, &sma, s_eff);
         if !llf.is_finite() || !sigma2.is_finite() {
             return None;
         }
@@ -540,6 +512,20 @@ fn fit_differenced_candidate(
             fitted: Vec::new(),
         });
     }
+
+    let ss_unit = SarimaStateSpace::build_full(
+        arma_order,
+        &ar,
+        &ma,
+        &sar,
+        &sma,
+        1.0,
+        true,
+        true,
+        Trend::None,
+        &[],
+    )
+    .ok()?;
 
     let filt = kalman_filter_full(&w_adj, None, &ss_unit, true).ok()?;
     let sigma2 = filt.sigma2_hat.max(1e-12);

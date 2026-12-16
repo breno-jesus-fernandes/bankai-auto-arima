@@ -1,3 +1,4 @@
+pub mod companion_kalman;
 pub mod css;
 pub mod fast_arima;
 pub mod fit;
