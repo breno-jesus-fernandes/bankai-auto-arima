@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from bankai_auto_arima import AutoARIMA, ndiffs
-from statsforecast.arima import ndiffs as sf_ndiffs
 
 
 def test_leading_and_trailing_nans_are_trimmed_cleanly() -> None:
@@ -19,8 +19,11 @@ def test_leading_and_trailing_nans_are_trimmed_cleanly() -> None:
     assert abs(fc[0] - core[-1]) < 20.0
 
 
+@pytest.mark.parity
 def test_ndiffs_kpss_matches_statsforecast_nlags_formula() -> None:
     """Matching statsforecast urca::ur.kpss short lag formula floor(3 * sqrt(n) / 13)."""
+    sf_arima = pytest.importorskip("statsforecast.arima")
+    sf_ndiffs = sf_arima.ndiffs
     rng = np.random.default_rng(77)
     matches = 0
     total = 60
