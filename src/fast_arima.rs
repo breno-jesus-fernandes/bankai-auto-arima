@@ -323,15 +323,36 @@ fn fit_differenced_candidate(
         return None;
     }
 
-    let constant = if spec.has_const {
-        w.iter().copied().filter(|v| !v.is_nan()).sum::<f64>()
-            / (w.iter().filter(|v| !v.is_nan()).count().max(1) as f64)
+    let mut sum_w = 0.0_f64;
+    let mut cnt_w = 0_usize;
+    for &v in w {
+        if !v.is_nan() {
+            sum_w += v;
+            cnt_w += 1;
+        }
+    }
+    if cnt_w == 0 {
+        return None;
+    }
+    let mean_w = if spec.has_const {
+        sum_w / (cnt_w as f64)
     } else {
         0.0
     };
+    let var_w = if spec.has_const {
+        w.iter()
+            .copied()
+            .filter(|v| !v.is_nan())
+            .map(|v| (v - mean_w) * (v - mean_w))
+            .sum::<f64>()
+            / (cnt_w as f64)
+    } else {
+        1.0
+    };
+    let scale_w = var_w.sqrt().max(1e-6);
 
-    let w_adj: Vec<f64> = if spec.has_const {
-        w.iter().map(|&v| v - constant).collect()
+    let mut w_adj: Vec<f64> = if spec.has_const {
+        w.iter().map(|&v| v - mean_w).collect()
     } else {
         w.to_vec()
     };
@@ -362,10 +383,12 @@ fn fit_differenced_candidate(
         let (aic, aicc, bic) = compute_ics(llf, cnt, k_params);
 
         let fitted = if compute_full_state {
-            reconstruct_in_sample_fitted(y_work, &vec![constant; n_w], d, sd, s_eff)
+            reconstruct_in_sample_fitted(y_work, &vec![mean_w; n_w], d, sd, s_eff)
         } else {
             Vec::new()
         };
+        let dof = cnt.saturating_sub(usize::from(spec.has_const)).max(1);
+        let sigma2_unbiased = (ssq / (dof as f64)).max(1e-12);
 
         return Some(FastArimaModel {
             order: (0, d, 0),
@@ -374,9 +397,9 @@ fn fit_differenced_candidate(
             ma: Vec::new(),
             sar: Vec::new(),
             sma: Vec::new(),
-            constant,
+            constant: mean_w,
             has_constant: spec.has_const,
-            sigma2,
+            sigma2: if compute_full_state { sigma2_unbiased } else { sigma2 },
             llf,
             aic,
             aicc,
@@ -389,12 +412,12 @@ fn fit_differenced_candidate(
                 Vec::new()
             },
             final_a: vec![0.0],
-            final_p: vec![sigma2],
+            final_p: vec![if compute_full_state { sigma2_unbiased } else { sigma2 }],
             fitted,
         });
     }
 
-    let unpack = |u: &[f64]| -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let unpack = |u: &[f64]| -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64) {
         let mut off = 0;
         let ar = constrain_ar(&u[off..off + spec.p]);
         off += spec.p;
@@ -403,12 +426,19 @@ fn fit_differenced_candidate(
         let sar = constrain_ar(&u[off..off + spec.sp]);
         off += spec.sp;
         let sma = constrain_ma(&u[off..off + spec.sq]);
-        (ar, ma, sar, sma)
+        off += spec.sq;
+        let c_val = if spec.has_const {
+            mean_w + u[off] * scale_w
+        } else {
+            0.0
+        };
+        (ar, ma, sar, sma, c_val)
     };
 
-    // Stage 1: Ultra-fast O(n * (nnz_ar + nnz_ma)) CSS optimization
+    // Stage 1: Ultra-fast O(n * (nnz_ar + nnz_ma)) CSS optimization (jointly optimizing constant/drift)
     let mut css_ws = CssWorkspace::new(n_w);
-    let x0 = vec![0.0_f64; n_arma];
+    let n_opt = n_arma + usize::from(spec.has_const);
+    let x0 = vec![0.0_f64; n_opt];
     let n_scale = (n_w.max(1)) as f64;
     let css_cfg = LbfgsConfig {
         max_iter: max_iter.min(35),
@@ -419,7 +449,12 @@ fn fit_differenced_candidate(
     };
 
     let css_res = minimize_lbfgs(&x0, css_cfg, |u| {
-        let (ar, ma, sar, sma) = unpack(u);
+        let (ar, ma, sar, sma, c_val) = unpack(u);
+        if spec.has_const {
+            for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
+                *dst = src - c_val;
+            }
+        }
         let (llf, _) = css_loglike_with_workspace(&w_adj, &ar, &ma, &sar, &sma, s_eff, &mut css_ws);
         if llf.is_finite() {
             -llf / n_scale
@@ -429,13 +464,18 @@ fn fit_differenced_candidate(
     });
 
     if css_only && !compute_full_state {
-        let (ar, ma, sar, sma) = unpack(&css_res.x);
+        let (ar, ma, sar, sma, c_val) = unpack(&css_res.x);
         if !has_safe_roots(&ar, true, 1.01)
             || !has_safe_roots(&ma, false, 1.01)
             || !has_safe_roots(&sar, true, 1.01)
             || !has_safe_roots(&sma, false, 1.01)
         {
             return None;
+        }
+        if spec.has_const {
+            for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
+                *dst = src - c_val;
+            }
         }
         let (llf, sigma2) =
             css_loglike_with_workspace(&w_adj, &ar, &ma, &sar, &sma, s_eff, &mut css_ws);
@@ -450,7 +490,7 @@ fn fit_differenced_candidate(
             ma,
             sar,
             sma,
-            constant,
+            constant: c_val,
             has_constant: spec.has_const,
             sigma2,
             llf,
@@ -467,7 +507,7 @@ fn fit_differenced_candidate(
     }
 
     // Stage 2: Exact r-state differenced concentrated Companion Kalman MLE warm-started from CSS!
-    // Zero per-evaluation heap allocations inside the L-BFGS loop.
+    // Zero per-evaluation heap allocations inside the L-BFGS loop (jointly optimizing constant/drift).
     let arma_order = SarimaOrder::new((spec.p, 0, spec.q), (spec.sp, 0, spec.sq, s_eff)).ok()?;
     let mut comp_ws = CompanionWorkspace::new(arma_order.k_states());
 
@@ -480,7 +520,12 @@ fn fit_differenced_candidate(
     };
 
     let ml_res = minimize_lbfgs(&css_res.x, ml_cfg, |u| {
-        let (ar, ma, sar, sma) = unpack(u);
+        let (ar, ma, sar, sma, c_val) = unpack(u);
+        if spec.has_const {
+            for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
+                *dst = src - c_val;
+            }
+        }
         let (llf, _) = comp_ws.loglike_concentrated(&w_adj, &ar, &ma, &sar, &sma, s_eff);
         if llf.is_finite() {
             -llf / n_scale
@@ -489,7 +534,7 @@ fn fit_differenced_candidate(
         }
     });
 
-    let (ar, ma, sar, sma) = unpack(&ml_res.x);
+    let (ar, ma, sar, sma, constant) = unpack(&ml_res.x);
 
     if !has_safe_roots(&ar, true, 1.01)
         || !has_safe_roots(&ma, false, 1.01)
@@ -497,6 +542,12 @@ fn fit_differenced_candidate(
         || !has_safe_roots(&sma, false, 1.01)
     {
         return None;
+    }
+
+    if spec.has_const {
+        for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
+            *dst = src - constant;
+        }
     }
 
     if !compute_full_state {
@@ -543,9 +594,11 @@ fn fit_differenced_candidate(
     .ok()?;
 
     let filt = kalman_filter_full(&w_adj, None, &ss_unit, true).ok()?;
-    let sigma2 = filt.sigma2_hat.max(1e-12);
+    let n_eff = filt.nobs_effective;
+    let dof = n_eff.saturating_sub(n_arma + usize::from(spec.has_const)).max(1);
+    let sigma2 = ((filt.sigma2_hat * (n_eff as f64)) / (dof as f64)).max(1e-12);
     let llf = filt.llf;
-    let (aic, aicc, bic) = compute_ics(llf, filt.nobs_effective, k_params);
+    let (aic, aicc, bic) = compute_ics(llf, n_eff, k_params);
 
     // Scale final_p by sigma2
     let final_p: Vec<f64> = filt.final_p.iter().map(|&v| v * sigma2).collect();
@@ -696,10 +749,18 @@ pub fn fit_auto_arima_single(
         return Err(SarimaError::EmptySeries);
     }
 
+    // Trim leading and trailing NaNs (matching R forecast::auto.arima & Nixtla statsforecast)
+    let first_valid = match y.iter().position(|v| !v.is_nan()) {
+        Some(idx) => idx,
+        None => return Err(SarimaError::EmptySeries),
+    };
+    let last_valid = y.iter().rposition(|v| !v.is_nan()).unwrap_or(first_valid);
+    let y_trimmed = &y[first_valid..=last_valid];
+
     // Optional truncation for very long series (matches statsforecast `truncate`)
     let y_sliced = match cfg.truncate {
-        Some(tr) if tr > 0 && tr < y.len() => &y[y.len() - tr..],
-        _ => y,
+        Some(tr) if tr > 0 && tr < y_trimmed.len() => &y_trimmed[y_trimmed.len() - tr..],
+        _ => y_trimmed,
     };
 
     // Handle constant or very short series gracefully (matches statsforecast)
@@ -944,8 +1005,8 @@ pub fn fit_auto_arima_single(
                     && sp.q <= max_q
                     && sp.sp <= max_sp
                     && sp.sq <= max_sq
-                    && evaluated + neighbors.len() < cfg.nmodels
-                    && visited.insert(sp)
+                    && !visited.contains(&sp)
+                    && !neighbors.contains(&sp)
                 {
                     neighbors.push(sp);
                 }
@@ -955,10 +1016,10 @@ pub fn fit_auto_arima_single(
                 if cur.sp > 0 {
                     push(Spec { sp: cur.sp - 1, ..cur });
                 }
-                push(Spec { sp: cur.sp + 1, ..cur });
                 if cur.sq > 0 {
                     push(Spec { sq: cur.sq - 1, ..cur });
                 }
+                push(Spec { sp: cur.sp + 1, ..cur });
                 push(Spec { sq: cur.sq + 1, ..cur });
                 if cur.sp > 0 && cur.sq > 0 {
                     push(Spec { sp: cur.sp - 1, sq: cur.sq - 1, ..cur });
@@ -975,10 +1036,10 @@ pub fn fit_auto_arima_single(
             if cur.p > 0 {
                 push(Spec { p: cur.p - 1, ..cur });
             }
-            push(Spec { p: cur.p + 1, ..cur });
             if cur.q > 0 {
                 push(Spec { q: cur.q - 1, ..cur });
             }
+            push(Spec { p: cur.p + 1, ..cur });
             push(Spec { q: cur.q + 1, ..cur });
             if cur.p > 0 && cur.q > 0 {
                 push(Spec { p: cur.p - 1, q: cur.q - 1, ..cur });
@@ -1001,17 +1062,43 @@ pub fn fit_auto_arima_single(
             if neighbors.is_empty() {
                 break;
             }
-            evaluated += neighbors.len();
 
             let mut improved = false;
             let mut next_best = cur_score;
             let mut next_spec = cur;
-            for (spec, _, score) in eval_batch(&neighbors).into_iter().flatten() {
-                all_scored.push((spec, score));
-                if score < next_best {
-                    next_best = score;
-                    next_spec = spec;
-                    improved = true;
+            if parallel_candidates {
+                let remaining = cfg.nmodels.saturating_sub(evaluated);
+                neighbors.truncate(remaining);
+                for &sp in &neighbors {
+                    visited.insert(sp);
+                }
+                evaluated += neighbors.len();
+                for (spec, _, score) in eval_batch(&neighbors).into_iter().flatten() {
+                    all_scored.push((spec, score));
+                    if score < next_best {
+                        next_best = score;
+                        next_spec = spec;
+                        improved = true;
+                    }
+                }
+            } else {
+                // Exact R forecast::auto.arima / statsforecast first-improvement stepwise order:
+                // mark visited only when evaluated and jump immediately on the first improvement!
+                for &sp in &neighbors {
+                    if evaluated >= cfg.nmodels {
+                        break;
+                    }
+                    visited.insert(sp);
+                    evaluated += 1;
+                    if let Some((spec, _, score)) = eval_one(sp) {
+                        all_scored.push((spec, score));
+                        if score < next_best {
+                            next_best = score;
+                            next_spec = spec;
+                            improved = true;
+                            break;
+                        }
+                    }
                 }
             }
             if improved {

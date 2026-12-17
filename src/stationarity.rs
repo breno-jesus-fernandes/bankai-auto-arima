@@ -115,8 +115,13 @@ pub fn kpss_should_diff(x: &[f64], alpha: f64, trend: bool, lshort: bool) -> (f6
     let eta = sum_s2 / (nf * nf);
     let s2_0 = sum_e2 / nf;
 
-    let mult = if lshort { 4.0 } else { 12.0 };
-    let l = (mult * (nf / 100.0).powf(0.25)).trunc() as usize;
+    // Matching urca::ur.kpss(..., lags="short") / Nixtla statsforecast.arima.ndiffs:
+    // nlags = floor(3 * sqrt(n) / 13) for short, floor(10 * sqrt(n) / 14) for long.
+    let l = if lshort {
+        (3.0 * nf.sqrt() / 13.0).floor() as usize
+    } else {
+        (12.0 * (nf / 100.0).powf(0.25)).trunc() as usize
+    };
     let s2 = pp_sum(&e, l, s2_0);
     if s2 <= 0.0 || !s2.is_finite() {
         return (f64::NAN, false);
@@ -218,8 +223,13 @@ pub fn pp_should_diff(x: &[f64], alpha: f64, lshort: bool) -> (f64, bool) {
 
     let alpha_hat = res.params[2];
     let ssqru = res.ssr / nf;
-    let mult = if lshort { 4.0 } else { 12.0 };
-    let l = (mult * (nf / 100.0).powf(0.25)).trunc() as usize;
+    // Matching urca::ur.kpss(..., lags="short") / Nixtla statsforecast.arima.ndiffs:
+    // nlags = floor(3 * sqrt(n) / 13) for short, floor(10 * sqrt(n) / 14) for long.
+    let l = if lshort {
+        (3.0 * nf.sqrt() / 13.0).floor() as usize
+    } else {
+        (12.0 * (nf / 100.0).powf(0.25)).trunc() as usize
+    };
     let ssqrtl = pp_sum(&res.residuals, l, ssqru);
 
     let mut sum_yt1 = 0.0_f64;
