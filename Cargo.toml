@@ -1,6 +1,6 @@
 [package]
 name = "bankai-auto-arima"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 edition = "2024"
 license = "MIT"
 description = "Rust core and PyO3 bindings for bankai-auto-arima."

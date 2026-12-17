@@ -606,86 +606,215 @@ pub fn ch_estimate(x: &[f64], m: usize) -> usize {
     usize::from(chstat > ch_crit_val(s))
 }
 
+/// 1-D Loess smoother (degree 0 = tricube weighted mean, degree 1 = tricube weighted linear fit)
+/// on uniformly spaced indices `0..y.len()`, evaluated at arbitrary positions `eval_x`.
+fn loess_1d(y: &[f64], span: usize, degree: usize, eval_x: &[f64]) -> Vec<f64> {
+    let n = y.len();
+    let mut out = Vec::with_capacity(eval_x.len());
+    if n == 0 {
+        return vec![0.0; eval_x.len()];
+    }
+    if n == 1 {
+        return vec![y[0]; eval_x.len()];
+    }
+    let q = span.max(1).min(n);
+    let extra = span.saturating_sub(n);
+
+    for &x0 in eval_x {
+        // Choose contiguous window [left, right) of length q closest to x0
+        let left = if q == n {
+            0
+        } else {
+            let center = x0.round().clamp(0.0, (n - 1) as f64) as usize;
+            let half = q / 2;
+            let mut l = center.saturating_sub(half);
+            if l + q > n {
+                l = n - q;
+            }
+            // Shift left/right by 1 if boundary is closer to x0
+            while l > 0 && (x0 - (l - 1) as f64).abs() < ((l + q - 1) as f64 - x0).abs() {
+                l -= 1;
+            }
+            while l + q < n && ((l + q) as f64 - x0).abs() < (x0 - l as f64).abs() {
+                l += 1;
+            }
+            l
+        };
+        let right = left + q;
+
+        let d_left = (x0 - left as f64).abs();
+        let d_right = ((right - 1) as f64 - x0).abs();
+        let max_dist = d_left.max(d_right) + (extra as f64) * 0.5;
+        let h = if max_dist > 1e-12 { max_dist } else { 1.0 };
+
+        if degree == 0 {
+            let mut sw = 0.0_f64;
+            let mut swy = 0.0_f64;
+            for i in left..right {
+                let u = ((i as f64 - x0).abs() / h).min(1.0);
+                let t = 1.0 - u * u * u;
+                let w = t * t * t;
+                sw += w;
+                swy += w * y[i];
+            }
+            out.push(if sw > 0.0 { swy / sw } else { y[left] });
+        } else {
+            let mut sw = 0.0_f64;
+            let mut swx = 0.0_f64;
+            let mut swxx = 0.0_f64;
+            let mut swy = 0.0_f64;
+            let mut swxy = 0.0_f64;
+            for i in left..right {
+                let dx = i as f64 - x0;
+                let u = (dx.abs() / h).min(1.0);
+                let t = 1.0 - u * u * u;
+                let w = t * t * t;
+                sw += w;
+                swx += w * dx;
+                swxx += w * dx * dx;
+                swy += w * y[i];
+                swxy += w * dx * y[i];
+            }
+            let det = sw * swxx - swx * swx;
+            if det.abs() > 1e-12 && sw > 0.0 {
+                // Evaluated at dx = 0 => intercept = (swxx * swy - swx * swxy) / det
+                out.push((swxx * swy - swx * swxy) / det);
+            } else if sw > 0.0 {
+                out.push(swy / sw);
+            } else {
+                out.push(y[left]);
+            }
+        }
+    }
+    out
+}
+
+/// Simple moving average of window `w` returning a slice of length `x.len() - w + 1`.
+fn moving_average(x: &[f64], w: usize) -> Vec<f64> {
+    let n = x.len();
+    if w == 0 || w > n {
+        return Vec::new();
+    }
+    let out_len = n - w + 1;
+    let mut out = Vec::with_capacity(out_len);
+    let mut acc: f64 = x[..w].iter().sum();
+    let inv_w = 1.0 / (w as f64);
+    out.push(acc * inv_w);
+    for i in w..n {
+        acc += x[i] - x[i - w];
+        out.push(acc * inv_w);
+    }
+    out
+}
+
+/// Cleveland et al. (1990) STL decomposition matching `statsforecast.arima.mstl(x, period)`
+/// (`seasonal = 11`, `seasonal_deg = 0`, `inner = 2`, non-robust).
+fn stl_decompose(x: &[f64], m: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let n = x.len();
+    let ns: usize = 11;
+    let nl = if m % 2 == 0 { m + 1 } else { m };
+    let nt_raw = (1.5 * (m as f64) / (1.0 - 1.5 / (ns as f64))).ceil() as usize;
+    let nt = if nt_raw % 2 == 0 { nt_raw + 1 } else { nt_raw };
+
+    let mut trend = vec![0.0_f64; n];
+    let mut seasonal = vec![0.0_f64; n];
+    let mut detrend = vec![0.0_f64; n];
+    let mut deseas = vec![0.0_f64; n];
+    let mut c_buf = vec![0.0_f64; n + 2 * m];
+    let eval_all: Vec<f64> = (0..n).map(|i| i as f64).collect();
+
+    for _ in 0..2 {
+        // Step 1: Detrending
+        for t in 0..n {
+            detrend[t] = x[t] - trend[t];
+        }
+
+        // Step 2: Cycle-subseries smoothing (degree = 0, span = 11), padded by 1 cycle on each end
+        for phase in 0..m {
+            let mut sub = Vec::with_capacity(n / m + 2);
+            let mut idx = phase;
+            while idx < n {
+                sub.push(detrend[idx]);
+                idx += m;
+            }
+            let k = sub.len();
+            if k == 0 {
+                continue;
+            }
+            let mut eval_pts = Vec::with_capacity(k + 2);
+            eval_pts.push(-1.0);
+            for j in 0..k {
+                eval_pts.push(j as f64);
+            }
+            eval_pts.push(k as f64);
+            let smoothed = loess_1d(&sub, ns, 0, &eval_pts);
+            for (j, &val) in smoothed.iter().enumerate() {
+                let pos = phase + j * m;
+                if pos < c_buf.len() {
+                    c_buf[pos] = val;
+                }
+            }
+        }
+
+        // Step 3: Low-pass filter (MA(m) -> MA(m) -> MA(3) -> Loess(nl, deg=1))
+        let ma1 = moving_average(&c_buf, m);
+        let ma2 = moving_average(&ma1, m);
+        let ma3 = moving_average(&ma2, 3);
+        let l_buf = if ma3.len() == n {
+            loess_1d(&ma3, nl, 1, &eval_all)
+        } else {
+            vec![0.0; n]
+        };
+
+        // Step 4 & 5: Seasonal & Deseasonalized
+        for t in 0..n {
+            seasonal[t] = c_buf[t + m] - l_buf[t];
+            deseas[t] = x[t] - seasonal[t];
+        }
+
+        // Step 6: Trend smoothing (Loess(nt, deg=1))
+        trend = loess_1d(&deseas, nt, 1, &eval_all);
+    }
+
+    let mut remainder = Vec::with_capacity(n);
+    for t in 0..n {
+        remainder.push(x[t] - trend[t] - seasonal[t]);
+    }
+    (trend, seasonal, remainder)
+}
+
 /// Wang, Smith & Hyndman (2006) seasonal strength heuristic (`seasonal_test="seas"`),
 /// matching R `forecast::nsdiffs(..., test="seas")` and Nixtla `statsforecast`.
 ///
-/// Decomposes the series into centered moving-average trend + seasonal subseries means + remainder,
-/// computes `F_s = max(0, 1 - Var(R) / Var(S + R))`, and returns 1 if `F_s > 0.64`.
+/// Decomposes the series using Cleveland STL (`seasonal=11, seasonal_deg=0`) over all `n` points,
+/// computes `F_s = max(0, min(1, 1 - Var(R) / Var(S + R)))`, and returns 1 if `F_s > 0.64`.
 pub fn seas_strength_estimate(x: &[f64], m: usize) -> usize {
     let n = x.len();
     if m < 2 || n < 2 * m {
         return 0;
     }
 
-    // 1. Centered moving average trend (2xM for even m, M for odd m)
-    let half = m / 2;
-    let mut trend = vec![f64::NAN; n];
-    if m % 2 == 1 {
-        for t in half..(n - half) {
-            let mut s = 0.0;
-            for k in (t - half)..=(t + half) {
-                s += x[k];
-            }
-            trend[t] = s / (m as f64);
-        }
-    } else {
-        for t in half..(n - half) {
-            let mut s = 0.5 * (x[t - half] + x[t + half]);
-            for k in (t - half + 1)..(t + half) {
-                s += x[k];
-            }
-            trend[t] = s / (m as f64);
-        }
-    }
-
-    // 2. Detrended series and seasonal subseries means
-    let mut seas_sum = vec![0.0_f64; m];
-    let mut seas_cnt = vec![0_usize; m];
-    for t in 0..n {
-        if !trend[t].is_nan() {
-            let det = x[t] - trend[t];
-            seas_sum[t % m] += det;
-            seas_cnt[t % m] += 1;
-        }
-    }
-    let mut seas = vec![0.0_f64; m];
-    for i in 0..m {
-        if seas_cnt[i] > 0 {
-            seas[i] = seas_sum[i] / (seas_cnt[i] as f64);
-        }
-    }
-    let seas_mean = seas.iter().sum::<f64>() / (m as f64);
-    for v in &mut seas {
-        *v -= seas_mean;
-    }
-
-    // 3. Remainder R = x - trend - seasonal, and S + R = x - trend
-    let mut r_vals = Vec::with_capacity(n);
+    let (_trend, seasonal, remainder) = stl_decompose(x, m);
     let mut sr_vals = Vec::with_capacity(n);
     for t in 0..n {
-        if !trend[t].is_nan() {
-            let sr = x[t] - trend[t];
-            let r = sr - seas[t % m];
-            sr_vals.push(sr);
-            r_vals.push(r);
-        }
-    }
-    if r_vals.len() < 3 {
-        return 0;
+        sr_vals.push(seasonal[t] + remainder[t]);
     }
 
     let variance = |v: &[f64]| -> f64 {
         let nf = v.len() as f64;
+        if nf <= 1.0 {
+            return 0.0;
+        }
         let mean = v.iter().sum::<f64>() / nf;
         v.iter().map(|&a| (a - mean) * (a - mean)).sum::<f64>() / (nf - 1.0)
     };
 
-    let var_r = variance(&r_vals);
+    let var_r = variance(&remainder);
     let var_sr = variance(&sr_vals);
-    if var_sr <= 1e-18 || !var_sr.is_finite() {
+    if var_sr <= 1e-18 || !var_sr.is_finite() || !var_r.is_finite() {
         return 0;
     }
-    let strength = (1.0 - var_r / var_sr).max(0.0);
+    let strength = (1.0 - var_r / var_sr).clamp(0.0, 1.0);
     usize::from(strength > 0.64)
 }
 

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "bankai-auto-arima"
-version = "0.2.0a3"
+version = "0.2.0a4"
 description = "High-performance Rust and Python implementation of AutoARIMA with Nixtla StatsForecast API."
 readme = "README.md"
 license = "MIT"

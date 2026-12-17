@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from bankai_auto_arima import AutoARIMA
+from bankai_auto_arima import AutoARIMA, nsdiffs
 
 
 def test_high_seasonality_clamps_max_seasonal_orders_to_n_over_3m() -> None:
@@ -45,3 +45,28 @@ def test_constant_differenced_series_does_not_fail_or_explode() -> None:
     fc = model.predict(5)["mean"]
     expected = 5.0 + 2.0 * np.arange(80, 85, dtype=np.float64)
     assert np.allclose(fc, expected, atol=1e-4)
+
+
+def test_nsdiffs_seas_does_not_over_trigger_on_white_noise_m52() -> None:
+    """Non-seasonal AR(1) & white noise with n=170, m=52 must not falsely trigger D=1."""
+    rng = np.random.default_rng(123)
+    false_positives = 0
+    for _ in range(50):
+        # Non-seasonal AR(1) (phi=0.7) with zero seasonality: classical 2xM MA drops m points
+        # leaving only 2 obs per week and inflates seasonal strength > 0.64.
+        eps = rng.normal(0.0, 20.0, size=170)
+        y = np.empty(170, dtype=np.float64)
+        y[0] = 100.0 + eps[0]
+        for t in range(1, 170):
+            y[t] = 100.0 + 0.7 * (y[t - 1] - 100.0) + eps[t]
+        false_positives += nsdiffs(y, m=52, max_D=1, test="seas")
+    assert false_positives <= 1, f"nsdiffs(m=52, test='seas') had {false_positives}/50 false positives on non-seasonal AR(1)"
+
+
+def test_nsdiffs_seas_detects_genuine_strong_seasonality_m52() -> None:
+    """Strong weekly seasonality (m=52, n=170) must still return D=1."""
+    rng = np.random.default_rng(99)
+    t = np.arange(170, dtype=np.float64)
+    y = 100.0 + 40.0 * np.sin(2.0 * np.pi * t / 52.0) + rng.normal(0.0, 3.0, size=170)
+    assert nsdiffs(y, m=52, max_D=1, test="seas") == 1
+
