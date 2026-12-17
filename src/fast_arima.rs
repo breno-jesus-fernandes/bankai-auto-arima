@@ -20,6 +20,12 @@ use crate::stationarity::{diff, ndiffs, nsdiffs};
 use crate::transforms::{box_cox, constrain_ar, constrain_ma, has_safe_roots, inv_box_cox, normal_ppf};
 
 const LN_2PI: f64 = 1.837_877_066_409_345_3;
+/// Minimum root modulus for AR/SAR polynomials (protects Lyapunov and forecast stability).
+const AR_MIN_ROOT: f64 = 1.01;
+/// Minimum root modulus for MA/SMA polynomials (matches R `forecast::auto.arima`'s 1.001;
+/// invertible MA roots near 1.0 are forecast-stable and required on d=2 series to cancel
+/// over-differencing instead of collapsing to ARIMA(0, 2, 0)).
+const MA_MIN_ROOT: f64 = 1.001;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FastIc {
@@ -465,10 +471,10 @@ fn fit_differenced_candidate(
 
     if css_only && !compute_full_state {
         let (ar, ma, sar, sma, c_val) = unpack(&css_res.x);
-        if !has_safe_roots(&ar, true, 1.01)
-            || !has_safe_roots(&ma, false, 1.01)
-            || !has_safe_roots(&sar, true, 1.01)
-            || !has_safe_roots(&sma, false, 1.01)
+        if !has_safe_roots(&ar, true, AR_MIN_ROOT)
+            || !has_safe_roots(&ma, false, MA_MIN_ROOT)
+            || !has_safe_roots(&sar, true, AR_MIN_ROOT)
+            || !has_safe_roots(&sma, false, MA_MIN_ROOT)
         {
             return None;
         }
@@ -536,10 +542,10 @@ fn fit_differenced_candidate(
 
     let (ar, ma, sar, sma, constant) = unpack(&ml_res.x);
 
-    if !has_safe_roots(&ar, true, 1.01)
-        || !has_safe_roots(&ma, false, 1.01)
-        || !has_safe_roots(&sar, true, 1.01)
-        || !has_safe_roots(&sma, false, 1.01)
+    if !has_safe_roots(&ar, true, AR_MIN_ROOT)
+        || !has_safe_roots(&ma, false, MA_MIN_ROOT)
+        || !has_safe_roots(&sar, true, AR_MIN_ROOT)
+        || !has_safe_roots(&sma, false, MA_MIN_ROOT)
     {
         return None;
     }
@@ -1122,7 +1128,7 @@ pub fn fit_auto_arima_single(
         // and select by true exact MLE IC so CSS approximation artifacts can never win.
         all_scored.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mut refit_specs: Vec<Spec> = Vec::with_capacity(4);
-        for (sp, _) in all_scored.into_iter().take(3) {
+        for &(sp, _) in all_scored.iter().take(3) {
             if !refit_specs.contains(&sp) {
                 refit_specs.push(sp);
             }
@@ -1132,14 +1138,15 @@ pub fn fit_auto_arima_single(
         }
 
         let mut best_ml: Option<(FastArimaModel, f64)> = None;
-        for sp in refit_specs {
+        let mut non_baseline_ok = false;
+        for sp in &refit_specs {
             if let Some(m_fit) = fit_differenced_candidate(
                 &y_work,
                 &w,
                 d,
                 sd,
                 s,
-                sp,
+                *sp,
                 false,
                 cfg.max_iter.max(50),
                 cfg.blambda,
@@ -1148,10 +1155,49 @@ pub fn fit_auto_arima_single(
             ) {
                 let ic_val = select_ic(cfg.ic, m_fit.aic, m_fit.aicc, m_fit.bic);
                 if ic_val.is_finite() {
+                    if *sp != baseline_spec {
+                        non_baseline_ok = true;
+                    }
                     match &best_ml {
                         None => best_ml = Some((m_fit, ic_val)),
                         Some((_, cur_ic)) if ic_val < *cur_ic => best_ml = Some((m_fit, ic_val)),
                         _ => {}
+                    }
+                }
+            }
+        }
+        // Safety net: if every non-baseline top-3 CSS candidate failed exact MLE (e.g., MA
+        // boundary root on over-differenced series), try the best pure-AR CSS candidate
+        // before settling for ARIMA(0, d, 0)(0, D, 0). Zero overhead in the normal path.
+        if !non_baseline_ok {
+            if let Some(&(ar_sp, _)) = all_scored
+                .iter()
+                .find(|(sp, _)| sp.q == 0 && sp.sq == 0 && (sp.p > 0 || sp.sp > 0))
+            {
+                if !refit_specs.contains(&ar_sp) {
+                    if let Some(m_fit) = fit_differenced_candidate(
+                        &y_work,
+                        &w,
+                        d,
+                        sd,
+                        s,
+                        ar_sp,
+                        false,
+                        cfg.max_iter.max(50),
+                        cfg.blambda,
+                        cfg.biasadj,
+                        true,
+                    ) {
+                        let ic_val = select_ic(cfg.ic, m_fit.aic, m_fit.aicc, m_fit.bic);
+                        if ic_val.is_finite() {
+                            match &best_ml {
+                                None => best_ml = Some((m_fit, ic_val)),
+                                Some((_, cur_ic)) if ic_val < *cur_ic => {
+                                    best_ml = Some((m_fit, ic_val))
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
             }
@@ -1322,5 +1368,56 @@ mod tests {
         let am = fit_auto_arima_single(&y, &aic_cfg, false).unwrap();
         let (a_fc, _) = am.predict(3, &[]);
         assert!(a_fc.iter().all(|v| v.is_finite() && *v > 0.0));
+    }
+
+    #[test]
+    fn d2_overdifferenced_long_series_does_not_collapse_to_020() {
+        // Long (n=400) I(1) random walk with slight drift and a sharp drop at the last step.
+        // When d=2 is selected (as KPSS often does on smooth trending series with n>150),
+        // delta^2 y_t has a near-unit invertible MA root (~1.002..1.009) that cancels the
+        // extra differencing. Under approx=true, bankai must NOT reject all MA candidates
+        // with minroot=1.01 and collapse to ARIMA(0, 2, 0).
+        let n = 400_usize;
+        let mut y = Vec::with_capacity(n);
+        let mut val = 5000.0_f64;
+        let mut state = 123456789_u64;
+        for t in 0..n {
+            // Deterministic LCG noise ~ N(0, 15)
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u1 = (((state >> 11) as f64) / ((1_u64 << 53) as f64)).max(1e-12);
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u2 = ((state >> 11) as f64) / ((1_u64 << 53) as f64);
+            let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+            let shock = if t == n - 1 { -250.0 } else { 15.0 * z };
+            val += 2.0 + shock;
+            y.push(val);
+        }
+
+        let cfg = FastAutoArimaConfig {
+            d: Some(2),
+            sd: Some(0),
+            season_length: 12,
+            seasonal: true,
+            approximation: Some(true),
+            stepwise: true,
+            ..FastAutoArimaConfig::default()
+        };
+        let model = fit_auto_arima_single(&y, &cfg, false).unwrap();
+        assert_ne!(
+            (model.order, model.seasonal_order.0, model.seasonal_order.2),
+            ((0, 2, 0), 0, 0),
+            "d=2 long series must not collapse to ARIMA(0,2,0); got order={:?}, seas={:?}, aicc={}",
+            model.order,
+            model.seasonal_order,
+            model.aicc
+        );
+        // Forecast 18 steps ahead should stay near the series level (~5550), NOT plunge by 18 * -250 = -4500!
+        let (fc, _) = model.predict(18, &[]);
+        let last = *y.last().unwrap();
+        assert!(
+            (fc[17] - last).abs() < 800.0,
+            "d=2 forecast extrapolated linearly like (0,2,0): last={last:.1}, fc[17]={:.1}",
+            fc[17]
+        );
     }
 }

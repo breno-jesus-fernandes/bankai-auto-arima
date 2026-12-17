@@ -5,4 +5,4 @@ from bankai_auto_arima.core import StatsForecast
 from bankai_auto_arima.models import AutoARIMA
 
 __all__ = ["AutoARIMA", "StatsForecast", "ndiffs", "nsdiffs"]
-__version__ = "0.2.0a2"
+__version__ = "0.2.0a6"
