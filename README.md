@@ -56,6 +56,38 @@ print(forecasts.head())
 
 You can also run `sf.forecast(h=12, df=df, level=[80, 95], fitted=True)` in a single pass, `sf.cross_validation(h=12, df=df, n_windows=2)`, or use `AutoARIMA(season_length=12).forecast(y, h=12, level=[80, 95])` directly on a 1-D NumPy array.
 
+## How AutoARIMA works
+
+Bankai uses a variant of the **Hyndman–Khandakar algorithm for automatic ARIMA modelling**. It chooses the number of differences `d` before comparing the autoregressive order `p` and moving-average order `q`: changing `d` changes the data used to compute the [corrected Akaike information criterion (AICc)](https://otexts.com/fpp3/arima.html#sec-arima-estimation).
+
+With the non-seasonal defaults (`season_length=1`, `stepwise=True`), the search works as follows. Bankai returns a mean model directly for constant inputs or series of one to three observations. It also skips the order search if differencing leaves a constant series.
+
+1. **Choose `d`.** Start at `d=0`. If the KPSS test rejects stationarity at the 5% level, difference the series and test again, up to `max_d=2`.
+2. **Fit the starting models.** When the data and order limits permit, try `ARIMA(0,d,0)`, `ARIMA(2,d,2)`, `ARIMA(1,d,0)` and `ARIMA(0,d,1)`. Include a mean for `d=0` or drift for `d=1`; in either case, also try `ARIMA(0,d,0)` without a constant. For `d=2`, omit the constant throughout. The fit with the lowest finite AICc becomes the current model.
+3. **Search neighbouring orders.** Change `p`, `q`, or both by one in either direction, or toggle the constant when allowed. Bankai scores a batch of unvisited neighbours and moves to the best improvement, whereas `fable` defaults to taking the first improvement. Stop when no neighbour lowers the score or the search reaches its model budget (`nmodels=94` by default). A stepwise search can miss the global minimum.
+
+![Grid of AR and MA orders showing the search from (2, 2) through (3, 3) to (4, 2).](https://otexts.com/fpp3/arima_files/figure-html/fig-ARMAgridsearch-1.png)
+
+*[Figure 9.11: An illustrative example of the Hyndman-Khandakar stepwise search process](https://otexts.com/fpp3/arima.html#fig-ARMAgridsearch). Source: Hyndman & Athanasopoulos (2021).*
+
+Read `p` down the grid and `q` across it. The orange dots are the starting models. In this example `(2,2)` has the lowest initial AICc; the black circles mark the successive winners `(2,2)`, `(3,3)` and `(4,2)`. The path depends on the data.
+
+Two details matter when applying this example to Bankai (see the [differencing tests](src/stationarity.rs) and [model search](src/fast_arima.rs)):
+
+- **Seasonality.** With seasonal modelling enabled and at least two complete cycles of length `m ≥ 2`, Bankai chooses `D` from seasonal strength by default. It applies any seasonal differences before testing for `d`, and also searches seasonal AR and MA orders `P` and `Q`. A mean is allowed at `d + D = 0` and drift at `d + D = 1`, unless disabled with `allowmean` or `allowdrift`; neither is allowed above one.
+- **Approximate scoring.** By default, Bankai uses conditional sum of squares (CSS) to screen candidates when there are more than 150 observations, or at least 60 with an active season length of 12 or more. It refits up to the three best candidates plus the zero-order baseline by maximum likelihood and selects the lowest refitted score. Thus the final model can differ from the CSS winner.
+
+### From model selection to a forecast
+
+![ARIMA workflow: inspect and transform the data, select a model manually or automatically, check the residuals, then refit or forecast.](https://otexts.com/fpp3/figs/arimaflowchart.png)
+
+*[Figure 9.12: General process for forecasting using an ARIMA model](https://otexts.com/fpp3/arima.html#fig-arimaflowchart). Source: Hyndman & Athanasopoulos (2021).*
+
+- **1–2 · Inspect and transform.** Plot the series to spot patterns and unusual observations. If its variance changes with its level, consider a Box–Cox transformation; pass your chosen `blambda` to `AutoARIMA`.
+- **3–5 · Select and fit.** The manual route is to difference until the series appears stationary, use its autocorrelation (ACF) and partial autocorrelation (PACF) plots to suggest orders, and compare candidate fits by AICc. The automatic route is `model = AutoARIMA().fit(y)`, which uses the tests and search above.
+- **6 · Check the residuals.** For the untransformed series above, compute `y - model.predict_in_sample()["fitted"]`. Inspect the residual ACF and run a portmanteau test such as Ljung–Box. This check is up to you: if autocorrelation remains, revisit the model and fit again.
+- **7 · Forecast.** Once the residuals look like white noise, call `model.predict(h=12, level=[80, 95])` to obtain forecasts and prediction intervals.
+
 ## Python API
 
 - `StatsForecast(models, freq, n_jobs=-1, df=None)` — multi-series panel orchestrator with `fit(df)`, `predict(h, level=...)`, `forecast(h, df=..., level=..., fitted=...)`, `forecast_fitted_values()`, and `cross_validation(h, df=..., n_windows=..., step_size=...)`.
@@ -79,6 +111,7 @@ Full benchmark tables are available in [benchmarks/RESULTS.md](benchmarks/RESULT
 ## References
 
 - Hyndman, R. J., and Khandakar, Y. (2008). [Automatic Time Series Forecasting: The forecast Package for R](https://doi.org/10.18637/jss.v027.i03). *Journal of Statistical Software*, 27(3), 1–22.
+- Hyndman, R. J., and Athanasopoulos, G. (2021). [*Forecasting: Principles and Practice*, 3rd ed., Chapter 9](https://otexts.com/fpp3/arima.html#sec-arima-r). OTexts, Melbourne, Australia. Source of Figures 9.11 and 9.12 and the modelling workflow above.
 - Gardner, G., Harvey, A. C., and Phillips, G. D. A. (1980). Algorithm AS 154: An Algorithm for Exact Maximum Likelihood Estimation of Autoregressive-Moving Average Models by Means of Kalman Filtering. *Applied Statistics*, 29(3), 311–322.
 - Nixtla [StatsForecast](https://github.com/Nixtla/statsforecast) and [DatasetsForecast](https://github.com/Nixtla/datasetsforecast).
 
