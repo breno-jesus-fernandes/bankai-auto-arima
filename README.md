@@ -54,6 +54,12 @@ forecasts = sf.predict(h=12, level=[80, 95])
 print(forecasts.head())
 ```
 
+Three settings answer different questions in this monthly example:
+
+- `freq="MS"` — **When?** Each forecast is dated the first day of a month.
+- `season_length=12` — **How long is one cycle?** An annual cycle spans 12 monthly observations.
+- `h=12` — **How far ahead?** Forecast the next 12 months for each series. Set `h=3` to forecast just three months with the same annual cycle.
+
 You can also run `sf.forecast(h=12, df=df, level=[80, 95], fitted=True)` in a single pass, `sf.cross_validation(h=12, df=df, n_windows=2)`, or use `AutoARIMA(season_length=12).forecast(y, h=12, level=[80, 95])` directly on a 1-D NumPy array.
 
 ## How AutoARIMA works
@@ -64,7 +70,7 @@ With the non-seasonal defaults (`season_length=1`, `stepwise=True`), the search 
 
 1. **Choose `d`.** Start at `d=0`. If the KPSS test rejects stationarity at the 5% level, difference the series and test again, up to `max_d=2`.
 2. **Fit the starting models.** When the data and order limits permit, try `ARIMA(0,d,0)`, `ARIMA(2,d,2)`, `ARIMA(1,d,0)` and `ARIMA(0,d,1)`. Include a mean for `d=0` or drift for `d=1`; in either case, also try `ARIMA(0,d,0)` without a constant. For `d=2`, omit the constant throughout. The fit with the lowest finite AICc becomes the current model.
-3. **Search neighbouring orders.** Change `p`, `q`, or both by one in either direction, or toggle the constant when allowed. Bankai scores a batch of unvisited neighbours and moves to the best improvement, whereas `fable` defaults to taking the first improvement. Stop when no neighbour lowers the score or the search reaches its model budget (`nmodels=94` by default). A stepwise search can miss the global minimum.
+3. **Search neighbouring orders.** Change `p`, `q`, or both by one in either direction, or toggle the constant when allowed. When Bankai tests neighbours one at a time, it takes the first improvement; when it tests them in parallel, it takes the best improvement in the batch. Stop when no neighbour lowers the score or the search reaches its model budget (`nmodels=94` by default). A stepwise search can miss the global minimum.
 
 ![Grid of AR and MA orders showing the search from (2, 2) through (3, 3) to (4, 2).](https://otexts.com/fpp3/arima_files/figure-html/fig-ARMAgridsearch-1.png)
 
@@ -85,8 +91,37 @@ Two details matter when applying this example to Bankai (see the [differencing t
 
 - **1–2 · Inspect and transform.** Plot the series to spot patterns and unusual observations. If its variance changes with its level, consider a Box–Cox transformation; pass your chosen `blambda` to `AutoARIMA`.
 - **3–5 · Select and fit.** The manual route is to difference until the series appears stationary, use its autocorrelation (ACF) and partial autocorrelation (PACF) plots to suggest orders, and compare candidate fits by AICc. The automatic route is `model = AutoARIMA().fit(y)`, which uses the tests and search above.
-- **6 · Check the residuals.** For the untransformed series above, compute `y - model.predict_in_sample()["fitted"]`. Inspect the residual ACF and run a portmanteau test such as Ljung–Box. This check is up to you: if autocorrelation remains, revisit the model and fit again.
+- **6 · Check the residuals.** Inspect the residual ACF and run a test such as Ljung–Box. If autocorrelation remains, revisit the model and fit again.
 - **7 · Forecast.** Once the residuals look like white noise, call `model.predict(h=12, level=[80, 95])` to obtain forecasts and prediction intervals.
+
+**Try it: check a model for annual Nile River flow.** This example fits the series without a transformation. Install `statsmodels` for the sample data and the Ljung–Box test: `python -m pip install statsmodels`.
+
+```python
+from bankai_auto_arima import AutoARIMA
+from statsmodels.datasets import nile
+from statsmodels.stats.diagnostic import acorr_ljungbox
+
+y = nile.load_pandas().data["volume"].to_numpy()
+model = AutoARIMA().fit(y)
+fit = model.model_
+print("Order (p, d, q):", fit.order)
+print("Seasonal order (P, D, Q, m):", fit.seasonal_order)
+print(f"AICc: {fit.aicc:.2f}")
+
+p, d, q = fit.order
+residuals = y - model.predict_in_sample()["fitted"]
+# Skip the first d observations used for differencing; p + q counts the fitted AR and MA terms.
+test = acorr_ljungbox(residuals[d:], lags=[10], model_df=p + q)
+p_value = test["lb_pvalue"].iloc[0]
+print(f"Ljung–Box p-value: {p_value:.3f}")
+
+if p_value < 0.05:
+    print("The residuals show autocorrelation. Revisit the model.")
+else:
+    print("Forecast for the next 3 years:", model.predict(h=3)["mean"])
+```
+
+For the Nile series the p-value is about 0.31: the test finds no evidence of autocorrelation over the first ten lags. This supports using the model, but does not by itself establish forecast accuracy.
 
 ## Python API
 
