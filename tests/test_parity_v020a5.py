@@ -51,3 +51,23 @@ def test_joint_constant_mle_improves_likelihood_on_ma1_with_mean() -> None:
     fc = model.predict(6)["mean"]
     assert np.all(np.isfinite(fc))
     assert abs(float(np.mean(fc)) - 100.0) < 3.0
+
+
+def test_d2_overdifferenced_long_series_avoids_020_collapse() -> None:
+    """Long d=2 series with invertible near-unit MA root must not collapse to ARIMA(0, 2, 0)."""
+    rng = np.random.default_rng(12345)
+    n = 400
+    shocks = rng.normal(2.0, 15.0, size=n)
+    shocks[-1] = -250.0
+    y = 5000.0 + np.cumsum(shocks)
+
+    model = AutoARIMA(season_length=12, d=2, D=0, approximation=True).fit(y)
+    assert model.model_ is not None
+    assert (model.model_.order, model.model_.seasonal_order[0], model.model_.seasonal_order[2]) != (
+        (0, 2, 0),
+        0,
+        0,
+    )
+    fc = model.predict(18)["mean"]
+    assert np.all(np.isfinite(fc))
+    assert abs(float(fc[-1]) - float(y[-1])) < 800.0
