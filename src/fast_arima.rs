@@ -17,7 +17,7 @@ use crate::sarima::{
     multiply_ma_polynomials,
 };
 use crate::stationarity::{diff, ndiffs, nsdiffs};
-use crate::transforms::{box_cox, constrain_ar, constrain_ma, inv_box_cox, normal_ppf};
+use crate::transforms::{box_cox, constrain_ar, constrain_ma, has_safe_roots, inv_box_cox, normal_ppf};
 
 const LN_2PI: f64 = 1.837_877_066_409_345_3;
 
@@ -430,6 +430,13 @@ fn fit_differenced_candidate(
 
     if css_only && !compute_full_state {
         let (ar, ma, sar, sma) = unpack(&css_res.x);
+        if !has_safe_roots(&ar, true, 1.01)
+            || !has_safe_roots(&ma, false, 1.01)
+            || !has_safe_roots(&sar, true, 1.01)
+            || !has_safe_roots(&sma, false, 1.01)
+        {
+            return None;
+        }
         let (llf, sigma2) =
             css_loglike_with_workspace(&w_adj, &ar, &ma, &sar, &sma, s_eff, &mut css_ws);
         if !llf.is_finite() || !sigma2.is_finite() {
@@ -483,6 +490,14 @@ fn fit_differenced_candidate(
     });
 
     let (ar, ma, sar, sma) = unpack(&ml_res.x);
+
+    if !has_safe_roots(&ar, true, 1.01)
+        || !has_safe_roots(&ma, false, 1.01)
+        || !has_safe_roots(&sar, true, 1.01)
+        || !has_safe_roots(&sma, false, 1.01)
+    {
+        return None;
+    }
 
     if !compute_full_state {
         let (llf, sigma2) = comp_ws.loglike_concentrated(&w_adj, &ar, &ma, &sar, &sma, s_eff);
@@ -767,14 +782,52 @@ pub fn fit_auto_arima_single(
         _ => false,
     };
 
+    // Fast-path for constant differenced series (matches R forecast::auto.arima / statsforecast)
+    if let Some(&w0) = w.first() {
+        if w.iter().all(|&v| (v - w0).abs() < 1e-12) {
+            return fit_differenced_candidate(
+                &y_work,
+                &w,
+                d,
+                sd,
+                s,
+                Spec {
+                    p: 0,
+                    q: 0,
+                    sp: 0,
+                    sq: 0,
+                    has_const: allow_const,
+                },
+                false,
+                cfg.max_iter,
+                cfg.blambda,
+                cfg.biasadj,
+                true,
+            )
+            .ok_or_else(|| SarimaError::NumericalFailure("failed to fit constant differenced series".to_string()));
+        }
+    }
+
     // Auto-approximation heuristic: use fast O(n*(p+q)) CSS screening on long or seasonal series,
-    // followed by exact r-state Kalman MLE refit on the winning model.
+    // followed by exact r-state Kalman MLE refit on the top candidates.
     let approx = cfg.approximation.unwrap_or(n > 150 || (m >= 12 && n >= 60));
 
-    let max_p = cfg.max_p.min(w.len() / 3);
-    let max_q = cfg.max_q.min(w.len() / 3);
-    let max_sp = if is_seasonal { cfg.max_sp } else { 0 };
-    let max_sq = if is_seasonal { cfg.max_sq } else { 0 };
+    // Clamp orders identically to R forecast::auto.arima & Nixtla statsforecast:
+    // max_p, max_q <= floor(n / 3) (and <= m - 1 when seasonal),
+    // max_P, max_Q <= floor(n / (3 * m))
+    let mut max_p = cfg.max_p.min(w.len() / 3);
+    let mut max_q = cfg.max_q.min(w.len() / 3);
+    if is_seasonal {
+        if max_p > 0 {
+            max_p = max_p.min(m - 1);
+        }
+        if max_q > 0 {
+            max_q = max_q.min(m - 1);
+        }
+    }
+    let max_seasonal_cap = if is_seasonal { n / (3 * m) } else { 0 };
+    let max_sp = if is_seasonal { cfg.max_sp.min(max_seasonal_cap) } else { 0 };
+    let max_sq = if is_seasonal { cfg.max_sq.min(max_seasonal_cap) } else { 0 };
 
     let eval_one = |spec: Spec| -> Option<(Spec, FastArimaModel, f64)> {
         let model = fit_differenced_candidate(
@@ -807,6 +860,7 @@ pub fn fit_auto_arima_single(
     };
 
     let mut best_spec: Option<(Spec, f64)> = None;
+    let mut all_scored: Vec<(Spec, f64)> = Vec::new();
 
     if !cfg.stepwise {
         let mut grid = Vec::new();
@@ -828,6 +882,7 @@ pub fn fit_auto_arima_single(
             }
         }
         for (spec, _, score) in eval_batch(&grid).into_iter().flatten() {
+            all_scored.push((spec, score));
             match best_spec {
                 None => best_spec = Some((spec, score)),
                 Some((_, bs)) if score < bs => best_spec = Some((spec, score)),
@@ -871,6 +926,7 @@ pub fn fit_auto_arima_single(
         }
         evaluated += initial.len();
         for (spec, _, score) in eval_batch(&initial).into_iter().flatten() {
+            all_scored.push((spec, score));
             match best_spec {
                 None => best_spec = Some((spec, score)),
                 Some((_, bs)) if score < bs => best_spec = Some((spec, score)),
@@ -951,6 +1007,7 @@ pub fn fit_auto_arima_single(
             let mut next_best = cur_score;
             let mut next_spec = cur;
             for (spec, _, score) in eval_batch(&neighbors).into_iter().flatten() {
+                all_scored.push((spec, score));
                 if score < next_best {
                     next_best = score;
                     next_spec = spec;
@@ -965,15 +1022,59 @@ pub fn fit_auto_arima_single(
         }
     }
 
-    let winner = best_spec
-        .map(|(sp, _)| sp)
-        .unwrap_or(Spec {
-            p: 0,
-            q: 0,
-            sp: 0,
-            sq: 0,
-            has_const: allow_const,
-        });
+    let baseline_spec = Spec {
+        p: 0,
+        q: 0,
+        sp: 0,
+        sq: 0,
+        has_const: allow_const,
+    };
+
+    if approx {
+        // Refit top CSS candidates + white-noise/random-walk baseline with exact Kalman MLE
+        // and select by true exact MLE IC so CSS approximation artifacts can never win.
+        all_scored.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut refit_specs: Vec<Spec> = Vec::with_capacity(4);
+        for (sp, _) in all_scored.into_iter().take(3) {
+            if !refit_specs.contains(&sp) {
+                refit_specs.push(sp);
+            }
+        }
+        if !refit_specs.contains(&baseline_spec) {
+            refit_specs.push(baseline_spec);
+        }
+
+        let mut best_ml: Option<(FastArimaModel, f64)> = None;
+        for sp in refit_specs {
+            if let Some(m_fit) = fit_differenced_candidate(
+                &y_work,
+                &w,
+                d,
+                sd,
+                s,
+                sp,
+                false,
+                cfg.max_iter.max(50),
+                cfg.blambda,
+                cfg.biasadj,
+                true,
+            ) {
+                let ic_val = select_ic(cfg.ic, m_fit.aic, m_fit.aicc, m_fit.bic);
+                if ic_val.is_finite() {
+                    match &best_ml {
+                        None => best_ml = Some((m_fit, ic_val)),
+                        Some((_, cur_ic)) if ic_val < *cur_ic => best_ml = Some((m_fit, ic_val)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some((model, _)) = best_ml {
+            return Ok(model);
+        }
+    }
+
+    let winner = best_spec.map(|(sp, _)| sp).unwrap_or(baseline_spec);
 
     // Final exact r-state Kalman MLE refit on the winning specification (with full state & fitted values)
     fit_differenced_candidate(
@@ -997,13 +1098,7 @@ pub fn fit_auto_arima_single(
             d,
             sd,
             s,
-            Spec {
-                p: 0,
-                q: 0,
-                sp: 0,
-                sq: 0,
-                has_const: allow_const,
-            },
+            baseline_spec,
             false,
             cfg.max_iter,
             cfg.blambda,

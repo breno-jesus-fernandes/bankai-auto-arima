@@ -143,8 +143,35 @@ impl CompanionWorkspace {
         let mut sum_log_f = 0.0_f64;
         let mut sum_v2_over_f = 0.0_f64;
         let mut n_eff = 0_usize;
+        let mut steady_state = false;
 
         for &y_t in w {
+            if steady_state {
+                if y_t.is_nan() {
+                    // Missing observation breaks the P_{t|t} = 0 fixed point; re-enter full covariance path
+                    steady_state = false;
+                    self.p.fill(0.0);
+                    for (idx_a, &(ri, rvi)) in self.r_nz.iter().enumerate() {
+                        for &(rj, rvj) in &self.r_nz[idx_a..] {
+                            let val = rvi * rvj;
+                            self.p[ri * r + rj] = val;
+                            self.p[rj * r + ri] = val;
+                        }
+                    }
+                } else {
+                    // Exact Harvey steady-state O(r) step: F_t = 1, log(F_t) = 0, P_{t|t} = 0 => P_{t+1|t} = R R^T
+                    let v_t = y_t - self.a[0];
+                    sum_v2_over_f += v_t * v_t;
+                    n_eff += 1;
+                    for i in 0..(r - 1) {
+                        self.a_next[i] = self.ar_pad[i] * y_t + self.a[i + 1] + self.r_dense[i + 1] * v_t;
+                    }
+                    self.a_next[r - 1] = self.ar_pad[r - 1] * y_t;
+                    std::mem::swap(&mut self.a, &mut self.a_next);
+                    continue;
+                }
+            }
+
             if !y_t.is_nan() {
                 // Z = [1, 0, ..., 0] => y_hat = a[0], pz = row 0 of P, F_t = P[0, 0]
                 let v_t = y_t - self.a[0];
@@ -163,14 +190,29 @@ impl CompanionWorkspace {
                     self.a[i] += self.pz[i] * v_inv_f;
                 }
 
-                // Rank-1 filtered covariance update (upper triangle + mirror)
+                // Rank-1 filtered covariance update (upper triangle + mirror) & trace check for steady-state
+                let mut trace_filt = 0.0_f64;
                 for i in 0..r {
                     let gi = self.pz[i] * inv_f;
                     let row = &mut self.p[i * r..(i + 1) * r];
                     for j in i..r {
                         row[j] -= gi * self.pz[j];
                     }
+                    trace_filt += row[i].abs();
                 }
+
+                if trace_filt < 1e-11 && (f_t - 1.0).abs() < 1e-9 {
+                    // Exact fixed point reached: P_{t|t} = 0 => P_{t+1|t} = R R^T forever
+                    let a0 = self.a[0];
+                    for i in 0..(r - 1) {
+                        self.a_next[i] = self.ar_pad[i] * a0 + self.a[i + 1];
+                    }
+                    self.a_next[r - 1] = self.ar_pad[r - 1] * a0;
+                    std::mem::swap(&mut self.a, &mut self.a_next);
+                    steady_state = true;
+                    continue;
+                }
+
                 for i in 0..r {
                     for j in (i + 1)..r {
                         self.p[j * r + i] = self.p[i * r + j];

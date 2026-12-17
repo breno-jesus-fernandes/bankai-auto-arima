@@ -170,9 +170,66 @@ pub fn inv_box_cox(y_t: f64, lambda: f64, fvar: Option<f64>) -> f64 {
     }
 }
 
+/// Exact O(p^2) Schur-Cohn check that all roots of the AR (`1 - sum phi_k z^k`) or
+/// MA (`1 + sum theta_k z^k`) polynomial lie strictly outside `|z| >= min_modulus`.
+/// Matches R `forecast::auto.arima` / Nixtla `statsforecast` `minroot >= 1.01` guard.
+pub fn has_safe_roots(coeffs: &[f64], is_ar: bool, min_modulus: f64) -> bool {
+    // Trim trailing near-zero coefficients
+    let mut k = coeffs.len();
+    while k > 0 && coeffs[k - 1].abs() <= 1e-8 {
+        k -= 1;
+    }
+    if k == 0 {
+        return true;
+    }
+    let sign = if is_ar { 1.0 } else { -1.0 };
+    let mut a = Vec::with_capacity(k);
+    let mut rho_pow = min_modulus;
+    for &c in &coeffs[..k] {
+        if !c.is_finite() {
+            return false;
+        }
+        a.push(sign * c * rho_pow);
+        rho_pow *= min_modulus;
+    }
+
+    // Backward Levinson-Durbin / Schur-Cohn recursion
+    for m in (1..=k).rev() {
+        let r = a[m - 1];
+        if !r.is_finite() || r.abs() >= 1.0 {
+            return false;
+        }
+        let denom = 1.0 - r * r;
+        if denom <= 0.0 {
+            return false;
+        }
+        if m > 1 {
+            let mut next = vec![0.0_f64; m - 1];
+            for j in 0..(m - 1) {
+                next[j] = (a[j] + r * a[m - 2 - j]) / denom;
+            }
+            a = next;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schur_cohn_matches_root_modulus_threshold() {
+        // AR(1) with phi = 0.95 => root = 1/0.95 = 1.0526 > 1.01 => safe
+        assert!(has_safe_roots(&[0.95], true, 1.01));
+        // AR(1) with phi = 0.995 => root = 1.005 < 1.01 => rejected
+        assert!(!has_safe_roots(&[0.995], true, 1.01));
+        // AR(2) with double root at z = 2.0 => (1 - 0.5z)^2 = 1 - z + 0.25z^2 => phi = [1.0, -0.25]
+        assert!(has_safe_roots(&[1.0, -0.25], true, 1.01));
+        // MA(1) with theta = -0.995 => root = 1.005 < 1.01 => rejected
+        assert!(!has_safe_roots(&[-0.995], false, 1.01));
+        assert!(has_safe_roots(&[-0.5], false, 1.01));
+    }
 
     #[test]
     fn constrain_matches_statsmodels_reference() {

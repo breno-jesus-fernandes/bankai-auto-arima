@@ -16,7 +16,7 @@ Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** with a n
 
 In the [Foresight / M-Competition benchmarks](benchmarks/RESULTS.md) against warmed-up Nixtla `statsforecast` (`n_jobs=-1`, 50-series RAM-safe subsets), `bankai-auto-arima` ran **4.19× faster** on **M3-Monthly** (`1.70s` vs `7.14s`, sMAPE `8.58%` vs `8.60%`), **19.77× faster** on **M3-Quarterly** (`0.23s` vs `4.53s`), **14.70× faster** on **M4-Monthly** (`1.01s` vs `14.89s`), and **12.60× faster** on **TourismSmall** (`0.33s` vs `4.15s`, sMAPE `29.53%` vs `29.80%`). Speedup depends on the hardware used.
 
-⚠️ Bankai Auto ARIMA is currently in Alpha (`0.2.0a2`). The API may change.
+⚠️ Bankai Auto ARIMA is currently in Alpha (`0.2.0a3`). The API may change.
 
 ## Install
 

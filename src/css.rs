@@ -69,7 +69,9 @@ pub fn css_loglike_with_workspace(
 
     let p_eff = ar_red.len();
     let t_start = p_eff.min(n);
-    if t_start >= n {
+    let n_params = ar.len() + ma.len() + sar.len() + sma.len();
+    // Guard against severely truncated / underdetermined CSS fits (e.g. high seasonal lag on short w)
+    if t_start >= n || (n - t_start) < (n_params + 3).max(n / 3) {
         return (f64::NEG_INFINITY, f64::NAN);
     }
 
@@ -172,5 +174,15 @@ mod tests {
             ll_big < ll_0 + 5.0,
             "CSS artificially rewarded dropping observations: ll_0={ll_0}, ll_big={ll_big}"
         );
+    }
+
+    #[test]
+    fn css_rejects_severely_truncated_seasonal_order() {
+        // n=118 (VN1 after D=1, m=52), P=2 => t_start=105 => only 13 obs left (< n/3)
+        let w: Vec<f64> = (0..118).map(|i| ((i as f64) * 0.25).sin()).collect();
+        let mut ws = CssWorkspace::new(w.len());
+        let (ll, s2) = css_loglike_with_workspace(&w, &[0.2], &[0.1], &[0.3, -0.1], &[], 52, &mut ws);
+        assert!(ll.is_infinite() && ll.is_sign_negative());
+        assert!(s2.is_nan());
     }
 }

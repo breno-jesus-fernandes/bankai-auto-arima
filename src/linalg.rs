@@ -339,28 +339,38 @@ pub fn solve_discrete_lyapunov(t_mat: &[f64], q_mat: &[f64], r: usize) -> Option
     let mut p_next = vec![0.0_f64; r * r];
 
     for _ in 0..64 {
-        // tmp = A * P
+        // tmp = A * P using cache-friendly (i, k, j) order + sparse zero-skip
+        tmp.fill(0.0);
         for i in 0..r {
-            for j in 0..r {
-                let mut s = 0.0;
-                for k in 0..r {
-                    s += a[i * r + k] * p[k * r + j];
+            let a_row = &a[i * r..(i + 1) * r];
+            let tmp_row = &mut tmp[i * r..(i + 1) * r];
+            for k in 0..r {
+                let aik = a_row[k];
+                if aik == 0.0 {
+                    continue;
                 }
-                tmp[i * r + j] = s;
+                let p_row = &p[k * r..(k + 1) * r];
+                for j in 0..r {
+                    tmp_row[j] += aik * p_row[j];
+                }
             }
         }
-        // p_next = P + tmp * A^T
+        // p_next = P + tmp * A^T (symmetric: compute upper triangle & mirror, row-major dot products)
         let mut max_delta = 0.0_f64;
         for i in 0..r {
-            for j in 0..r {
+            let tmp_row = &tmp[i * r..(i + 1) * r];
+            for j in i..r {
+                let aj_row = &a[j * r..(j + 1) * r];
                 let mut s = 0.0;
                 for k in 0..r {
-                    s += tmp[i * r + k] * a[j * r + k];
+                    s += tmp_row[k] * aj_row[k];
                 }
                 if s.abs() > max_delta {
                     max_delta = s.abs();
                 }
-                p_next[i * r + j] = p[i * r + j] + s;
+                let val = p[i * r + j] + s;
+                p_next[i * r + j] = val;
+                p_next[j * r + i] = val;
             }
         }
         std::mem::swap(&mut p, &mut p_next);
@@ -372,14 +382,20 @@ pub fn solve_discrete_lyapunov(t_mat: &[f64], q_mat: &[f64], r: usize) -> Option
             return Some(p);
         }
 
-        // a_next = A * A
+        // a_next = A * A using cache-friendly (i, k, j) order + sparse zero-skip
+        a_next.fill(0.0);
         for i in 0..r {
-            for j in 0..r {
-                let mut s = 0.0;
-                for k in 0..r {
-                    s += a[i * r + k] * a[k * r + j];
+            let a_row = &a[i * r..(i + 1) * r];
+            let dst_row = &mut a_next[i * r..(i + 1) * r];
+            for k in 0..r {
+                let aik = a_row[k];
+                if aik == 0.0 {
+                    continue;
                 }
-                a_next[i * r + j] = s;
+                let ak_row = &a[k * r..(k + 1) * r];
+                for j in 0..r {
+                    dst_row[j] += aik * ak_row[j];
+                }
             }
         }
         std::mem::swap(&mut a, &mut a_next);
