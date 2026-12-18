@@ -12,11 +12,11 @@
 [![PyPI deployment](https://img.shields.io/github/deployments/breno-jesus-fernandes/bankai-auto-arima/pypi?label=PyPI%20deployment)](https://github.com/breno-jesus-fernandes/bankai-auto-arima/deployments)
 [![GitHub stars](https://img.shields.io/github/stars/breno-jesus-fernandes/bankai-auto-arima.svg?style=social)](https://github.com/breno-jesus-fernandes/bankai-auto-arima)
 
-Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** with a native pure-Rust core (no LAPACK) and a **Nixtla `StatsForecast`-style DataFrame API** (`unique_id`, `ds`, `y`). All differencing, seasonal/unit-root tests, $O(n(p+q))$ CSS screening, differenced $r$-state sparse Kalman MLE, L-BFGS optimization, forecasting, and multi-series panel parallelism run in Rust (`PyO3` + `rust-numpy` zero-copy arrays + `Rayon`) with the GIL released.
+Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** with a native Rust core and a simple Python API. It automatically selects differencing and seasonal/non-seasonal ARIMA orders and forecasts panels of time series in parallel.
 
-In the [Foresight / M-Competition benchmarks](benchmarks/RESULTS.md) against warmed-up Nixtla `statsforecast` (`n_jobs=-1`, 50-series RAM-safe subsets), `bankai-auto-arima` ran **4.19× faster** on **M3-Monthly** (`1.70s` vs `7.14s`, sMAPE `8.58%` vs `8.60%`), **19.77× faster** on **M3-Quarterly** (`0.23s` vs `4.53s`), **14.70× faster** on **M4-Monthly** (`1.01s` vs `14.89s`), and **12.60× faster** on **TourismSmall** (`0.33s` vs `4.15s`, sMAPE `29.53%` vs `29.80%`). Speedup depends on the hardware used.
+In the [122,012-series benchmark](https://github.com/breno-jesus-fernandes/bankai-auto-arima-benchmark) (M1, M3, M4, M5, Tourism, and VN1 on AWS), Bankai Auto ARIMA ran **8.6×–86× faster** and used **18.5×–44× less RAM** than the Python reference with equivalent forecast accuracy and 98% scaling efficiency up to 32 cores. Speedup depends on the hardware used.
 
-⚠️ Bankai Auto ARIMA is currently in Alpha (`0.2.0a5`). The API may change.
+⚠️ Bankai Auto ARIMA is currently in Alpha. The API may change.
 
 ## Install
 
@@ -132,16 +132,15 @@ For the Nile series the p-value is about 0.31: the test finds no evidence of aut
 
 ## Development
 
-To run the test suites, coverage, security audits, and benchmarks from the repository root:
+To run the test suites, coverage, and security audits from the repository root:
 
 ```bash
 cargo test --locked
 uv run --no-sync pytest -q --cov=bankai_auto_arima
 cargo deny check advisories licenses bans sources
-uv run --no-sync python benchmarks/bench_foresight_vs_statsforecast.py
 ```
 
-Full benchmark tables are available in [benchmarks/RESULTS.md](benchmarks/RESULTS.md), and a RAM-safe reproducible Foresight / M3 / M4 / Tourism notebook is included in [notebooks/benchmark_foresight_m3_m4.ipynb](notebooks/benchmark_foresight_m3_m4.ipynb).
+Full large-scale benchmarks, core-scaling charts, and reproducible Docker/AWS workflows are maintained in [bankai-auto-arima-benchmark](https://github.com/breno-jesus-fernandes/bankai-auto-arima-benchmark).
 
 ## References
 
