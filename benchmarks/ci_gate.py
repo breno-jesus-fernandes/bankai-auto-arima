@@ -46,17 +46,24 @@ def _make_panel(n_series: int = 20, n_train: int = 84, h: int = 12, seed: int = 
 
 
 def main() -> int:
-    # Warm up Numba JIT in statsforecast first so we measure steady-state speed
+    # Warm up both engines symmetrically (exact MLE mode: approximation=False on both)
     tiny_tr, _ = _make_panel(n_series=1, n_train=48, h=6, seed=1)
-    NixtlaSF(models=[NixtlaAutoARIMA(season_length=12)], freq="MS", n_jobs=1).forecast(
-        df=tiny_tr, h=6
-    )
+    NixtlaSF(
+        models=[NixtlaAutoARIMA(season_length=12, approximation=False)],
+        freq="MS",
+        n_jobs=1,
+    ).forecast(df=tiny_tr, h=6)
+    BankaiSF(
+        models=[BankaiAutoARIMA(season_length=12, approximation=False)],
+        freq="MS",
+        n_jobs=1,
+    ).forecast(df=tiny_tr, h=6)
 
     train_df, test_df = _make_panel(n_series=20, n_train=84, h=12, seed=2026)
 
     t0 = time.perf_counter()
     nixtla_fc = NixtlaSF(
-        models=[NixtlaAutoARIMA(season_length=12)],
+        models=[NixtlaAutoARIMA(season_length=12, approximation=False)],
         freq="MS",
         n_jobs=-1,
     ).forecast(df=train_df, h=12)
@@ -66,7 +73,7 @@ def main() -> int:
 
     t0 = time.perf_counter()
     bankai_fc = BankaiSF(
-        models=[BankaiAutoARIMA(season_length=12)],
+        models=[BankaiAutoARIMA(season_length=12, approximation=False)],
         freq="MS",
         n_jobs=-1,
     ).forecast(df=train_df, h=12)
