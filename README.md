@@ -70,7 +70,7 @@ With the non-seasonal defaults (`season_length=1`, `stepwise=True`), the search 
 
 1. **Choose `d`.** Start at `d=0`. If the KPSS test rejects stationarity at the 5% level, difference the series and test again, up to `max_d=2`.
 2. **Fit the starting models.** When the data and order limits permit, try `ARIMA(0,d,0)`, `ARIMA(2,d,2)`, `ARIMA(1,d,0)` and `ARIMA(0,d,1)`. Include a mean for `d=0` or drift for `d=1`; in either case, also try `ARIMA(0,d,0)` without a constant. For `d=2`, omit the constant throughout. The fit with the lowest finite AICc becomes the current model.
-3. **Search neighbouring orders.** Change `p`, `q`, or both by one in either direction, or toggle the constant when allowed. When Bankai tests neighbours one at a time, it takes the first improvement; when it tests them in parallel, it takes the best improvement in the batch. Stop when no neighbour lowers the score or the search reaches its model budget (`nmodels=94` by default). A stepwise search can miss the global minimum.
+3. **Search neighbouring orders.** Change `p`, `q`, or both by one in either direction, or toggle the constant when allowed. Both sequential and parallel candidate evaluations select the first neighbour in canonical order that improves the score, ensuring bit-identical results between single-series `AutoARIMA.fit(n_jobs=-1)` and panel `StatsForecast(n_jobs=-1).fit(df)`. Stop when no neighbour lowers the score or the search reaches its model budget (`nmodels=94` by default). A stepwise search can miss the global minimum.
 
 ![Grid of AR and MA orders showing the search from (2, 2) through (3, 3) to (4, 2).](https://otexts.com/fpp3/arima_files/figure-html/fig-ARMAgridsearch-1.png)
 
@@ -81,7 +81,7 @@ Read `p` down the grid and `q` across it. The orange dots are the starting model
 Two details matter when applying this example to Bankai (see the [differencing tests](src/stationarity.rs) and [model search](src/fast_arima.rs)):
 
 - **Seasonality.** With seasonal modelling enabled and at least two complete cycles of length `m ≥ 2`, Bankai chooses `D` from seasonal strength by default. It applies any seasonal differences before testing for `d`, and also searches seasonal AR and MA orders `P` and `Q`. A mean is allowed at `d + D = 0` and drift at `d + D = 1`, unless disabled with `allowmean` or `allowdrift`; neither is allowed above one.
-- **Approximate scoring.** By default, Bankai uses conditional sum of squares (CSS) to screen candidates when there are more than 150 observations, or at least 60 with an active season length of 12 or more. It refits up to the three best candidates plus the zero-order baseline by maximum likelihood and selects the lowest refitted score. Thus the final model can differ from the CSS winner.
+- **Approximate scoring.** By default (`approximation=None`), Bankai follows the canonical R `forecast::auto.arima` rule and uses conditional sum of squares (CSS) to screen candidates when there are more than 150 observations or an active season length greater than 12 (`n > 150 || m > 12`). It refits up to the three best candidates plus the zero-order baseline by exact Kalman maximum likelihood and selects the lowest refitted score. For fixed-order estimation without stepwise search, use `ARIMA(order=..., seasonal_order=..., method="CSS-ML" | "ML" | "CSS")`.
 
 ### From model selection to a forecast
 

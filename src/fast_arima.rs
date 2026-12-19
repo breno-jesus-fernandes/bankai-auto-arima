@@ -47,6 +47,36 @@ impl FastIc {
     }
 }
 
+/// Estimation method for fixed-order ARIMA (`ARIMA` / `fit_arima_fixed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstimationMethod {
+    /// CSS warm-start followed by exact differenced r-state Kalman MLE (R `method = "CSS-ML"`).
+    CssMl,
+    /// Pure exact differenced r-state Kalman MLE initialized from zero (R `method = "ML"`).
+    Ml,
+    /// Conditional Sum of Squares only (R `method = "CSS"`).
+    Css,
+}
+
+impl EstimationMethod {
+    pub fn parse(s: &str) -> Result<Self, SarimaError> {
+        match s.to_lowercase().as_str() {
+            "css-ml" => Ok(Self::CssMl),
+            "ml" => Ok(Self::Ml),
+            "css" => Ok(Self::Css),
+            other => Err(SarimaError::InvalidOrder(format!(
+                "unsupported method '{other}'; expected 'CSS-ML', 'ML', or 'CSS'"
+            ))),
+        }
+    }
+}
+
+/// Canonical R `forecast::auto.arima` approximation rule: use CSS screening when `n > 150 || m > 12`.
+#[inline]
+pub fn default_approximation(n: usize, m: usize) -> bool {
+    n > 150 || m > 12
+}
+
 #[derive(Debug, Clone)]
 pub struct FastAutoArimaConfig {
     pub d: Option<usize>,
@@ -131,6 +161,8 @@ pub struct FastArimaModel {
     pub bic: f64,
     pub blambda: Option<f64>,
     pub biasadj: bool,
+    /// Number of candidate models evaluated during model selection (1 for fixed-order fits).
+    pub n_models_evaluated: usize,
     /// Original (or Box-Cox transformed) series tail needed for undifferencing forecasts.
     pub y_work: Vec<f64>,
     /// Final r-state Kalman mean and covariance on the differenced series.
@@ -318,11 +350,12 @@ fn fit_differenced_candidate(
     sd: usize,
     s: usize,
     spec: Spec,
-    css_only: bool,
+    method: EstimationMethod,
     max_iter: usize,
     blambda: Option<f64>,
     biasadj: bool,
     compute_full_state: bool,
+    check_roots: bool,
 ) -> Option<FastArimaModel> {
     let n_w = w.len();
     if n_w < 3 {
@@ -412,6 +445,7 @@ fn fit_differenced_candidate(
             bic,
             blambda,
             biasadj,
+            n_models_evaluated: 1,
             y_work: if compute_full_state {
                 y_work.to_vec()
             } else {
@@ -441,91 +475,150 @@ fn fit_differenced_candidate(
         (ar, ma, sar, sma, c_val)
     };
 
-    // Stage 1: Ultra-fast O(n * (nnz_ar + nnz_ma)) CSS optimization (jointly optimizing constant/drift)
-    let mut css_ws = CssWorkspace::new(n_w);
+    // Stage 1: Ultra-fast O(n * (nnz_ar + nnz_ma)) CSS optimization (skipped for pure ML).
     let n_opt = n_arma + usize::from(spec.has_const);
     let x0 = vec![0.0_f64; n_opt];
     let n_scale = (n_w.max(1)) as f64;
-    let css_cfg = LbfgsConfig {
-        max_iter: max_iter.min(35),
-        gtol: 1e-5,
-        ftol: 1e-8,
-        eps_grad: 1e-6,
-        history: 8,
+    let css_start_x = if matches!(method, EstimationMethod::Css | EstimationMethod::CssMl) {
+        let mut css_ws = CssWorkspace::new(n_w);
+        let css_cfg = LbfgsConfig {
+            max_iter: max_iter.min(35),
+            gtol: 1e-5,
+            ftol: 1e-8,
+            eps_grad: 1e-6,
+            history: 8,
+        };
+
+        let css_res = minimize_lbfgs(&x0, css_cfg, |u| {
+            let (ar, ma, sar, sma, c_val) = unpack(u);
+            if spec.has_const {
+                for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
+                    *dst = src - c_val;
+                }
+            }
+            let (llf, _) =
+                css_loglike_with_workspace(&w_adj, &ar, &ma, &sar, &sma, s_eff, &mut css_ws);
+            if llf.is_finite() {
+                -llf / n_scale
+            } else {
+                f64::INFINITY
+            }
+        });
+
+        if method == EstimationMethod::Css {
+            let (ar, ma, sar, sma, c_val) = unpack(&css_res.x);
+            if check_roots
+                && (!has_safe_roots(&ar, true, AR_MIN_ROOT)
+                    || !has_safe_roots(&ma, false, MA_MIN_ROOT)
+                    || !has_safe_roots(&sar, true, AR_MIN_ROOT)
+                    || !has_safe_roots(&sma, false, MA_MIN_ROOT))
+            {
+                return None;
+            }
+            if spec.has_const {
+                for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
+                    *dst = src - c_val;
+                }
+            }
+            let (llf, sigma2_raw) =
+                css_loglike_with_workspace(&w_adj, &ar, &ma, &sar, &sma, s_eff, &mut css_ws);
+            if !llf.is_finite() || !sigma2_raw.is_finite() {
+                return None;
+            }
+            let (aic, aicc, bic) = compute_ics(llf, n_w, k_params);
+            if !compute_full_state {
+                return Some(FastArimaModel {
+                    order: (spec.p, d, spec.q),
+                    seasonal_order: (spec.sp, sd, spec.sq, s_eff),
+                    ar,
+                    ma,
+                    sar,
+                    sma,
+                    constant: c_val,
+                    has_constant: spec.has_const,
+                    sigma2: sigma2_raw,
+                    llf,
+                    aic,
+                    aicc,
+                    bic,
+                    blambda,
+                    biasadj,
+                    n_models_evaluated: 1,
+                    y_work: Vec::new(),
+                    final_a: Vec::new(),
+                    final_p: Vec::new(),
+                    fitted: Vec::new(),
+                });
+            }
+            // Build Kalman state at the CSS parameters so predict() & fitted_values() work seamlessly.
+            let arma_order =
+                SarimaOrder::new((spec.p, 0, spec.q), (spec.sp, 0, spec.sq, s_eff)).ok()?;
+            let ss_unit = SarimaStateSpace::build_full(
+                arma_order,
+                &ar,
+                &ma,
+                &sar,
+                &sma,
+                1.0,
+                true,
+                true,
+                Trend::None,
+                &[],
+            )
+            .ok()?;
+            let filt = kalman_filter_full(&w_adj, None, &ss_unit, true).ok()?;
+            let dof = n_w.saturating_sub(n_arma + usize::from(spec.has_const)).max(1);
+            let sigma2 = ((sigma2_raw * (n_w as f64)) / (dof as f64)).max(1e-12);
+            let final_p: Vec<f64> = filt.final_p.iter().map(|&v| v * sigma2).collect();
+            let w_pred: Vec<f64> = filt.predicted_mean.iter().map(|&v| v + c_val).collect();
+            let fitted = reconstruct_in_sample_fitted(y_work, &w_pred, d, sd, s_eff);
+            return Some(FastArimaModel {
+                order: (spec.p, d, spec.q),
+                seasonal_order: (spec.sp, sd, spec.sq, s_eff),
+                ar,
+                ma,
+                sar,
+                sma,
+                constant: c_val,
+                has_constant: spec.has_const,
+                sigma2,
+                llf,
+                aic,
+                aicc,
+                bic,
+                blambda,
+                biasadj,
+                n_models_evaluated: 1,
+                y_work: y_work.to_vec(),
+                final_a: filt.final_a,
+                final_p,
+                fitted,
+            });
+        }
+        css_res.x
+    } else {
+        // Pure ML starts directly from zero without CSS warm-start.
+        x0
     };
 
-    let css_res = minimize_lbfgs(&x0, css_cfg, |u| {
-        let (ar, ma, sar, sma, c_val) = unpack(u);
-        if spec.has_const {
-            for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
-                *dst = src - c_val;
-            }
-        }
-        let (llf, _) = css_loglike_with_workspace(&w_adj, &ar, &ma, &sar, &sma, s_eff, &mut css_ws);
-        if llf.is_finite() {
-            -llf / n_scale
-        } else {
-            f64::INFINITY
-        }
-    });
-
-    if css_only && !compute_full_state {
-        let (ar, ma, sar, sma, c_val) = unpack(&css_res.x);
-        if !has_safe_roots(&ar, true, AR_MIN_ROOT)
-            || !has_safe_roots(&ma, false, MA_MIN_ROOT)
-            || !has_safe_roots(&sar, true, AR_MIN_ROOT)
-            || !has_safe_roots(&sma, false, MA_MIN_ROOT)
-        {
-            return None;
-        }
-        if spec.has_const {
-            for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
-                *dst = src - c_val;
-            }
-        }
-        let (llf, sigma2) =
-            css_loglike_with_workspace(&w_adj, &ar, &ma, &sar, &sma, s_eff, &mut css_ws);
-        if !llf.is_finite() || !sigma2.is_finite() {
-            return None;
-        }
-        let (aic, aicc, bic) = compute_ics(llf, n_w, k_params);
-        return Some(FastArimaModel {
-            order: (spec.p, d, spec.q),
-            seasonal_order: (spec.sp, sd, spec.sq, s_eff),
-            ar,
-            ma,
-            sar,
-            sma,
-            constant: c_val,
-            has_constant: spec.has_const,
-            sigma2,
-            llf,
-            aic,
-            aicc,
-            bic,
-            blambda,
-            biasadj,
-            y_work: Vec::new(),
-            final_a: Vec::new(),
-            final_p: Vec::new(),
-            fitted: Vec::new(),
-        });
-    }
-
-    // Stage 2: Exact r-state differenced concentrated Companion Kalman MLE warm-started from CSS!
+    // Stage 2: Exact r-state differenced concentrated Companion Kalman MLE.
     // Zero per-evaluation heap allocations inside the L-BFGS loop (jointly optimizing constant/drift).
     let arma_order = SarimaOrder::new((spec.p, 0, spec.q), (spec.sp, 0, spec.sq, s_eff)).ok()?;
     let mut comp_ws = CompanionWorkspace::new(arma_order.k_states());
 
     let ml_cfg = LbfgsConfig {
-        max_iter: max_iter.min(40),
+        max_iter: if method == EstimationMethod::Ml {
+            max_iter.max(60)
+        } else {
+            max_iter.min(40)
+        },
         gtol: 1e-5,
         ftol: 1e-9,
         eps_grad: 1e-6,
         history: 8,
     };
 
-    let ml_res = minimize_lbfgs(&css_res.x, ml_cfg, |u| {
+    let ml_res = minimize_lbfgs(&css_start_x, ml_cfg, |u| {
         let (ar, ma, sar, sma, c_val) = unpack(u);
         if spec.has_const {
             for (dst, &src) in w_adj.iter_mut().zip(w.iter()) {
@@ -542,10 +635,11 @@ fn fit_differenced_candidate(
 
     let (ar, ma, sar, sma, constant) = unpack(&ml_res.x);
 
-    if !has_safe_roots(&ar, true, AR_MIN_ROOT)
-        || !has_safe_roots(&ma, false, MA_MIN_ROOT)
-        || !has_safe_roots(&sar, true, AR_MIN_ROOT)
-        || !has_safe_roots(&sma, false, MA_MIN_ROOT)
+    if check_roots
+        && (!has_safe_roots(&ar, true, AR_MIN_ROOT)
+            || !has_safe_roots(&ma, false, MA_MIN_ROOT)
+            || !has_safe_roots(&sar, true, AR_MIN_ROOT)
+            || !has_safe_roots(&sma, false, MA_MIN_ROOT))
     {
         return None;
     }
@@ -578,6 +672,7 @@ fn fit_differenced_candidate(
             bic,
             blambda,
             biasadj,
+            n_models_evaluated: 1,
             y_work: Vec::new(),
             final_a: Vec::new(),
             final_p: Vec::new(),
@@ -627,6 +722,7 @@ fn fit_differenced_candidate(
         bic,
         blambda,
         biasadj,
+        n_models_evaluated: 1,
         y_work: y_work.to_vec(),
         final_a: filt.final_a,
         final_p,
@@ -791,6 +887,7 @@ pub fn fit_auto_arima_single(
             bic: 2.0,
             blambda: None,
             biasadj: false,
+            n_models_evaluated: 1,
             y_work: y_sliced.to_vec(),
             final_a: vec![0.0],
             final_p: vec![1e-12],
@@ -865,19 +962,22 @@ pub fn fit_auto_arima_single(
                     sq: 0,
                     has_const: allow_const,
                 },
-                false,
+                EstimationMethod::CssMl,
                 cfg.max_iter,
                 cfg.blambda,
                 cfg.biasadj,
                 true,
+                true,
             )
-            .ok_or_else(|| SarimaError::NumericalFailure("failed to fit constant differenced series".to_string()));
+            .ok_or_else(|| {
+                SarimaError::NumericalFailure("failed to fit constant differenced series".to_string())
+            });
         }
     }
 
-    // Auto-approximation heuristic: use fast O(n*(p+q)) CSS screening on long or seasonal series,
+    // Canonical R forecast::auto.arima approximation rule: CSS screening when n > 150 || m > 12,
     // followed by exact r-state Kalman MLE refit on the top candidates.
-    let approx = cfg.approximation.unwrap_or(n > 150 || (m >= 12 && n >= 60));
+    let approx = cfg.approximation.unwrap_or(default_approximation(n, m));
 
     // Clamp orders identically to R forecast::auto.arima & Nixtla statsforecast:
     // max_p, max_q <= floor(n / 3) (and <= m - 1 when seasonal),
@@ -896,6 +996,11 @@ pub fn fit_auto_arima_single(
     let max_sp = if is_seasonal { cfg.max_sp.min(max_seasonal_cap) } else { 0 };
     let max_sq = if is_seasonal { cfg.max_sq.min(max_seasonal_cap) } else { 0 };
 
+    let eval_method = if approx {
+        EstimationMethod::Css
+    } else {
+        EstimationMethod::CssMl
+    };
     let eval_one = |spec: Spec| -> Option<(Spec, FastArimaModel, f64)> {
         let model = fit_differenced_candidate(
             &y_work,
@@ -904,11 +1009,12 @@ pub fn fit_auto_arima_single(
             sd,
             s,
             spec,
-            approx,
+            eval_method,
             cfg.max_iter,
             cfg.blambda,
             cfg.biasadj,
             false,
+            true,
         )?;
         let score = select_ic(cfg.ic, model.aic, model.aicc, model.bic);
         if score.is_finite() {
@@ -928,6 +1034,7 @@ pub fn fit_auto_arima_single(
 
     let mut best_spec: Option<(Spec, f64)> = None;
     let mut all_scored: Vec<(Spec, f64)> = Vec::new();
+    let total_evaluated: usize;
 
     if !cfg.stepwise {
         let mut grid = Vec::new();
@@ -948,6 +1055,7 @@ pub fn fit_auto_arima_single(
                 }
             }
         }
+        total_evaluated = grid.len();
         for (spec, _, score) in eval_batch(&grid).into_iter().flatten() {
             all_scored.push((spec, score));
             match best_spec {
@@ -1073,18 +1181,23 @@ pub fn fit_auto_arima_single(
             let mut next_best = cur_score;
             let mut next_spec = cur;
             if parallel_candidates {
+                // Evaluate canonical neighbors in parallel, then apply exact first-improvement
+                // selection in canonical order so AutoARIMA.fit(n_jobs=-1) is bit-identical to
+                // StatsForecast(n_jobs=-1).fit(df).
                 let remaining = cfg.nmodels.saturating_sub(evaluated);
                 neighbors.truncate(remaining);
-                for &sp in &neighbors {
+                let batch_results = eval_batch(&neighbors);
+                for (&sp, res) in neighbors.iter().zip(batch_results.into_iter()) {
                     visited.insert(sp);
-                }
-                evaluated += neighbors.len();
-                for (spec, _, score) in eval_batch(&neighbors).into_iter().flatten() {
-                    all_scored.push((spec, score));
-                    if score < next_best {
-                        next_best = score;
-                        next_spec = spec;
-                        improved = true;
+                    evaluated += 1;
+                    if let Some((spec, _, score)) = res {
+                        all_scored.push((spec, score));
+                        if score < next_best {
+                            next_best = score;
+                            next_spec = spec;
+                            improved = true;
+                            break;
+                        }
                     }
                 }
             } else {
@@ -1113,6 +1226,7 @@ pub fn fit_auto_arima_single(
                 break;
             }
         }
+        total_evaluated = evaluated;
     }
 
     let baseline_spec = Spec {
@@ -1147,10 +1261,11 @@ pub fn fit_auto_arima_single(
                 sd,
                 s,
                 *sp,
-                false,
+                EstimationMethod::CssMl,
                 cfg.max_iter.max(50),
                 cfg.blambda,
                 cfg.biasadj,
+                true,
                 true,
             ) {
                 let ic_val = select_ic(cfg.ic, m_fit.aic, m_fit.aicc, m_fit.bic);
@@ -1182,10 +1297,11 @@ pub fn fit_auto_arima_single(
                         sd,
                         s,
                         ar_sp,
-                        false,
+                        EstimationMethod::CssMl,
                         cfg.max_iter.max(50),
                         cfg.blambda,
                         cfg.biasadj,
+                        true,
                         true,
                     ) {
                         let ic_val = select_ic(cfg.ic, m_fit.aic, m_fit.aicc, m_fit.bic);
@@ -1202,7 +1318,8 @@ pub fn fit_auto_arima_single(
                 }
             }
         }
-        if let Some((model, _)) = best_ml {
+        if let Some((mut model, _)) = best_ml {
+            model.n_models_evaluated = total_evaluated;
             return Ok(model);
         }
     }
@@ -1210,17 +1327,18 @@ pub fn fit_auto_arima_single(
     let winner = best_spec.map(|(sp, _)| sp).unwrap_or(baseline_spec);
 
     // Final exact r-state Kalman MLE refit on the winning specification (with full state & fitted values)
-    fit_differenced_candidate(
+    let mut final_model = fit_differenced_candidate(
         &y_work,
         &w,
         d,
         sd,
         s,
         winner,
-        false,
+        EstimationMethod::CssMl,
         cfg.max_iter.max(50),
         cfg.blambda,
         cfg.biasadj,
+        true,
         true,
     )
     .or_else(|| {
@@ -1232,14 +1350,109 @@ pub fn fit_auto_arima_single(
             sd,
             s,
             baseline_spec,
-            false,
+            EstimationMethod::CssMl,
             cfg.max_iter,
             cfg.blambda,
             cfg.biasadj,
             true,
+            true,
         )
     })
-    .ok_or_else(|| SarimaError::NumericalFailure("failed to fit AutoARIMA model".to_string()))
+    .ok_or_else(|| SarimaError::NumericalFailure("failed to fit AutoARIMA model".to_string()))?;
+    final_model.n_models_evaluated = total_evaluated;
+    Ok(final_model)
+}
+
+/// Fit a fixed-order SARIMA(p, d, q)(P, D, Q)[s] model with explicit `CSS-ML`, pure `ML`, or `CSS`.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_arima_fixed(
+    y: &[f64],
+    order: (usize, usize, usize),
+    seasonal_order: (usize, usize, usize, usize),
+    include_mean: bool,
+    include_drift: bool,
+    method: EstimationMethod,
+    blambda: Option<f64>,
+    biasadj: bool,
+    max_iter: usize,
+) -> Result<FastArimaModel, SarimaError> {
+    if y.is_empty() {
+        return Err(SarimaError::EmptySeries);
+    }
+    let first_valid = match y.iter().position(|v| !v.is_nan()) {
+        Some(idx) => idx,
+        None => return Err(SarimaError::EmptySeries),
+    };
+    let last_valid = y.iter().rposition(|v| !v.is_nan()).unwrap_or(first_valid);
+    let y_trimmed = &y[first_valid..=last_valid];
+    if y_trimmed.len() < 4 {
+        return Err(SarimaError::InvalidOrder(format!(
+            "series too short (n={}); minimum length is 4",
+            y_trimmed.len()
+        )));
+    }
+
+    let (p, d, q) = order;
+    let (sp, sd, sq, raw_s) = seasonal_order;
+    let s = if sp > 0 || sq > 0 || sd > 0 {
+        if raw_s < 2 {
+            return Err(SarimaError::InvalidOrder(format!(
+                "seasonal_order has non-zero (P={sp}, D={sd}, Q={sq}) but season_length={raw_s} < 2"
+            )));
+        }
+        raw_s
+    } else {
+        0
+    };
+
+    let y_work = match blambda {
+        Some(lam) => box_cox(y_trimmed, lam),
+        None => y_trimmed.to_vec(),
+    };
+
+    let w = difference_series(&y_work, d, sd, s);
+    if w.len() < 3 {
+        return Err(SarimaError::InvalidOrder(format!(
+            "differenced series too short (n_w={}); minimum length is 3",
+            w.len()
+        )));
+    }
+
+    let has_const = match d + sd {
+        0 => include_mean,
+        1 => include_drift,
+        _ => false,
+    };
+
+    let spec = Spec {
+        p,
+        q,
+        sp,
+        sq,
+        has_const,
+    };
+
+    let mut model = fit_differenced_candidate(
+        &y_work,
+        &w,
+        d,
+        sd,
+        s,
+        spec,
+        method,
+        max_iter,
+        blambda,
+        biasadj,
+        true,
+        false,
+    )
+    .ok_or_else(|| {
+        SarimaError::NumericalFailure(format!(
+            "failed to fit fixed-order ARIMA({p},{d},{q})({sp},{sd},{sq})[{s}]"
+        ))
+    })?;
+    model.n_models_evaluated = 1;
+    Ok(model)
 }
 
 #[cfg(test)]
@@ -1419,5 +1632,51 @@ mod tests {
             "d=2 forecast extrapolated linearly like (0,2,0): last={last:.1}, fc[17]={:.1}",
             fc[17]
         );
+    }
+
+    #[test]
+    fn default_approximation_and_fixed_arima_unit_tests() {
+        // Canonical R rule: n > 150 || m > 12
+        assert!(!default_approximation(84, 12));
+        assert!(!default_approximation(150, 12));
+        assert!(default_approximation(151, 12));
+        assert!(default_approximation(60, 24));
+        assert!(!default_approximation(60, 1));
+
+        assert_eq!(EstimationMethod::parse("CSS-ML").unwrap(), EstimationMethod::CssMl);
+        assert_eq!(EstimationMethod::parse("ml").unwrap(), EstimationMethod::Ml);
+        assert_eq!(EstimationMethod::parse("CSS").unwrap(), EstimationMethod::Css);
+        assert!(EstimationMethod::parse("ols").is_err());
+
+        let y: Vec<f64> = (0..72)
+            .map(|t| {
+                let tf = t as f64;
+                100.0 + 0.5 * tf + 6.0 * (2.0 * std::f64::consts::PI * tf / 12.0).sin()
+                    + ((t * 19) % 13) as f64 * 0.15
+            })
+            .collect();
+
+        for method in [EstimationMethod::CssMl, EstimationMethod::Ml, EstimationMethod::Css] {
+            let m = fit_arima_fixed(&y, (1, 1, 1), (0, 0, 0, 0), false, true, method, None, false, 50)
+                .unwrap();
+            assert_eq!(m.order, (1, 1, 1));
+            assert_eq!(m.n_models_evaluated, 1);
+            assert!(m.llf.is_finite());
+            let (fc, ci) = m.predict(4, &[80.0, 95.0]);
+            assert_eq!(fc.len(), 4);
+            assert_eq!(ci.len(), 16);
+        }
+
+        // Parallel vs sequential stepwise determinism
+        let cfg = FastAutoArimaConfig {
+            season_length: 12,
+            ..FastAutoArimaConfig::default()
+        };
+        let m_seq = fit_auto_arima_single(&y, &cfg, false).unwrap();
+        let m_par = fit_auto_arima_single(&y, &cfg, true).unwrap();
+        assert_eq!(m_seq.order, m_par.order);
+        assert_eq!(m_seq.seasonal_order, m_par.seasonal_order);
+        assert_eq!(m_seq.llf, m_par.llf);
+        assert_eq!(m_seq.n_models_evaluated, m_par.n_models_evaluated);
     }
 }

@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from bankai_auto_arima._native import FittedAutoArima, auto_arima_fit_single
+from bankai_auto_arima._native import FittedAutoArima, arima_fit_fixed, auto_arima_fit_single
 
 
 def _as_contiguous_f64(y: Any) -> np.ndarray:
@@ -200,6 +200,111 @@ class AutoARIMA:
         n_jobs: int = 1,
     ) -> dict[str, np.ndarray]:
         self.fit(y, X=X, n_jobs=n_jobs)
+        out = self.predict(h=h, X=X_future, level=level)
+        if fitted:
+            out["fitted"] = self.predict_in_sample()["fitted"]
+        return out
+
+    def __repr__(self) -> str:
+        return self.alias
+
+
+class ARIMA:
+    """Fixed-order SARIMA(p, d, q)(P, D, Q)[m] estimator backed by the pure-Rust core.
+
+    Supports ``method="CSS-ML"`` (CSS warm-start + exact r-state Kalman MLE),
+    ``method="ML"`` (pure Kalman MLE starting at zero), and ``method="CSS"``
+    (Conditional Sum of Squares).
+    """
+
+    def __init__(
+        self,
+        order: tuple[int, int, int] = (0, 0, 0),
+        seasonal_order: tuple[int, int, int, int] = (0, 0, 0, 0),
+        include_mean: bool = True,
+        include_drift: bool = False,
+        method: str = "CSS-ML",
+        blambda: float | None = None,
+        biasadj: bool = False,
+        max_iter: int = 50,
+        alias: str = "ARIMA",
+    ) -> None:
+        self.order = (int(order[0]), int(order[1]), int(order[2]))
+        self.seasonal_order = (
+            int(seasonal_order[0]),
+            int(seasonal_order[1]),
+            int(seasonal_order[2]),
+            int(seasonal_order[3]),
+        )
+        self.include_mean = bool(include_mean)
+        self.include_drift = bool(include_drift)
+        self.method = str(method)
+        self.blambda = blambda
+        self.biasadj = bool(biasadj)
+        self.max_iter = int(max_iter)
+        self.alias = str(alias)
+        self.model_: FittedAutoArima | None = None
+
+    def fit(self, y: Any, X: Any = None) -> ARIMA:
+        y_arr = _as_contiguous_f64(y)
+        self.model_ = arima_fit_fixed(
+            y_arr,
+            order=self.order,
+            seasonal_order=self.seasonal_order,
+            include_mean=self.include_mean,
+            include_drift=self.include_drift,
+            method=self.method,
+            blambda=self.blambda,
+            biasadj=self.biasadj,
+            max_iter=self.max_iter,
+        )
+        return self
+
+    def predict(
+        self,
+        h: int,
+        X: Any = None,
+        level: list[int | float] | None = None,
+    ) -> dict[str, np.ndarray]:
+        if self.model_ is None:
+            raise ValueError("Model has not been fitted yet. Call `fit` first.")
+        levels = _normalize_levels(level)
+        means, intervals = self.model_.predict(int(h), levels)
+        res: dict[str, np.ndarray] = {"mean": means}
+        for idx, lvl in enumerate(levels):
+            tag = _format_level_name(lvl)
+            res[f"lo-{tag}"] = intervals[:, 2 * idx]
+            res[f"hi-{tag}"] = intervals[:, 2 * idx + 1]
+        return res
+
+    def predict_in_sample(self, level: list[int | float] | None = None) -> dict[str, np.ndarray]:
+        if self.model_ is None:
+            raise ValueError("Model has not been fitted yet. Call `fit` first.")
+        fitted = self.model_.fitted_values()
+        res: dict[str, np.ndarray] = {"fitted": fitted}
+        levels = _normalize_levels(level)
+        if levels:
+            se = float(np.sqrt(max(self.model_.sigma2, 0.0)))
+            one_mean, one_ci = self.model_.predict(1, levels)
+            for idx, lvl in enumerate(levels):
+                tag = _format_level_name(lvl)
+                half = float(one_ci[0, 2 * idx + 1] - one_mean[0])
+                if not np.isfinite(half) or half <= 0.0:
+                    half = 1.959963984540054 * se
+                res[f"fitted-lo-{tag}"] = fitted - half
+                res[f"fitted-hi-{tag}"] = fitted + half
+        return res
+
+    def forecast(
+        self,
+        y: Any,
+        h: int,
+        X: Any = None,
+        X_future: Any = None,
+        level: list[int | float] | None = None,
+        fitted: bool = False,
+    ) -> dict[str, np.ndarray]:
+        self.fit(y, X=X)
         out = self.predict(h=h, X=X_future, level=level)
         if fitted:
             out["fitted"] = self.predict_in_sample()["fitted"]

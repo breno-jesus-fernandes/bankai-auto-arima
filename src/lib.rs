@@ -14,7 +14,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use crate::fast_arima::{FastArimaModel, FastAutoArimaConfig, FastIc, fit_auto_arima_single};
+use crate::fast_arima::{
+    EstimationMethod, FastArimaModel, FastAutoArimaConfig, FastIc, fit_arima_fixed,
+    fit_auto_arima_single,
+};
 use crate::panel::{panel_fit, panel_fit_predict};
 
 /// Rust-backed fitted panel of AutoARIMA models (lives in Rust memory for zero-overhead `predict`).
@@ -65,6 +68,31 @@ impl FittedPanel {
         }
         Ok(list)
     }
+
+    /// Return per-series fitted metadata (orders, parameters, constant/drift, likelihood, ICs,
+    /// and candidate model evaluation count) as a list of Python dicts.
+    fn summary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let list = PyList::empty(py);
+        for m in &self.models {
+            let d = PyDict::new(py);
+            d.set_item("order", m.order)?;
+            d.set_item("seasonal_order", m.seasonal_order)?;
+            d.set_item("ar", PyArray1::from_vec(py, m.ar.clone()))?;
+            d.set_item("ma", PyArray1::from_vec(py, m.ma.clone()))?;
+            d.set_item("sar", PyArray1::from_vec(py, m.sar.clone()))?;
+            d.set_item("sma", PyArray1::from_vec(py, m.sma.clone()))?;
+            d.set_item("constant", m.constant)?;
+            d.set_item("has_constant", m.has_constant)?;
+            d.set_item("llf", m.llf)?;
+            d.set_item("sigma2", m.sigma2)?;
+            d.set_item("aic", m.aic)?;
+            d.set_item("aicc", m.aicc)?;
+            d.set_item("bic", m.bic)?;
+            d.set_item("n_models_evaluated", m.n_models_evaluated)?;
+            list.append(d)?;
+        }
+        Ok(list)
+    }
 }
 
 /// Rust-backed fitted single AutoARIMA model.
@@ -108,6 +136,41 @@ impl FittedAutoArima {
     #[getter]
     fn llf(&self) -> f64 {
         self.model.llf
+    }
+
+    #[getter]
+    fn ar<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_vec(py, self.model.ar.clone())
+    }
+
+    #[getter]
+    fn ma<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_vec(py, self.model.ma.clone())
+    }
+
+    #[getter]
+    fn sar<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_vec(py, self.model.sar.clone())
+    }
+
+    #[getter]
+    fn sma<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_vec(py, self.model.sma.clone())
+    }
+
+    #[getter]
+    fn constant(&self) -> f64 {
+        self.model.constant
+    }
+
+    #[getter]
+    fn has_constant(&self) -> bool {
+        self.model.has_constant
+    }
+
+    #[getter]
+    fn n_models_evaluated(&self) -> usize {
+        self.model.n_models_evaluated
     }
 
     #[pyo3(signature = (h, levels=vec![]))]
@@ -611,11 +674,60 @@ fn nsdiffs<'py>(
         .map_err(PyValueError::new_err)
 }
 
+#[pyfunction]
+#[pyo3(signature = (
+    y,
+    order=(0, 0, 0),
+    seasonal_order=(0, 0, 0, 0),
+    include_mean=true,
+    include_drift=false,
+    method="CSS-ML",
+    blambda=None,
+    biasadj=false,
+    max_iter=50
+))]
+#[allow(clippy::too_many_arguments)]
+fn arima_fit_fixed<'py>(
+    py: Python<'py>,
+    y: PyReadonlyArray1<'py, f64>,
+    order: (usize, usize, usize),
+    seasonal_order: (usize, usize, usize, usize),
+    include_mean: bool,
+    include_drift: bool,
+    method: &str,
+    blambda: Option<f64>,
+    biasadj: bool,
+    max_iter: usize,
+) -> PyResult<FittedAutoArima> {
+    let slice = y
+        .as_slice()
+        .map_err(|_| PyValueError::new_err("y must be a contiguous 1-D float64 NumPy array"))?;
+    let method_enum =
+        EstimationMethod::parse(method).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let model = py
+        .detach(|| {
+            fit_arima_fixed(
+                slice,
+                order,
+                seasonal_order,
+                include_mean,
+                include_drift,
+                method_enum,
+                blambda,
+                biasadj,
+                max_iter,
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(FittedAutoArima { model })
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FittedAutoArima>()?;
     m.add_class::<FittedPanel>()?;
     m.add_function(wrap_pyfunction!(auto_arima_fit_single, m)?)?;
+    m.add_function(wrap_pyfunction!(arima_fit_fixed, m)?)?;
     m.add_function(wrap_pyfunction!(auto_arima_panel_fit, m)?)?;
     m.add_function(wrap_pyfunction!(auto_arima_panel_fit_predict, m)?)?;
     m.add_function(wrap_pyfunction!(ndiffs, m)?)?;
