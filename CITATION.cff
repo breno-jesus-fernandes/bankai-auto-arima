@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "bankai-auto-arima: High-Performance Pure-Rust AutoARIMA with Python API"
+message: "If you use this software in research or production benchmarks, please cite it as below."
+type: software
+version: "1.0.0"
+date-released: "2026-12-22"
+license: MIT
+repository-code: "https://github.com/breno-jesus-fernandes/bankai-auto-arima"
+url: "https://breno-jesus-fernandes.github.io/bankai-auto-arima/"
+authors:
+  - family-names: "Fernandes"
+    given-names: "Breno Jesus"
+  - family-names: "Cavalcante"
+    given-names: "Bruno Luis Barbosa"
+keywords:
+  - time-series
+  - forecasting
+  - arima
+  - auto-arima
+  - rust
+  - pyo3
+  - kalman-filter

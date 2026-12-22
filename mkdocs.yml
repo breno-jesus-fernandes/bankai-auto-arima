@@ -1,0 +1,14 @@
+site_name: bankai-auto-arima
+site_description: High-performance pure-Rust AutoARIMA and SARIMA with Nixtla StatsForecast-compatible Python API
+site_url: https://breno-jesus-fernandes.github.io/bankai-auto-arima/
+repo_url: https://github.com/breno-jesus-fernandes/bankai-auto-arima
+repo_name: breno-jesus-fernandes/bankai-auto-arima
+
+theme:
+  name: readthedocs
+
+nav:
+  - Home: index.md
+  - API & Scope: api.md
+  - Differential Test Suite: differential-suite.md
+  - Section 9 Engineering Audit: section9_audit.md

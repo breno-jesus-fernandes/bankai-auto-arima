@@ -16,11 +16,11 @@ Bankai Auto ARIMA is a high-performance implementation of **AutoARIMA** with a n
 
 In the [122,012-series benchmark](https://github.com/breno-jesus-fernandes/bankai-auto-arima-benchmark) (M1, M3, M4, M5, Tourism, and VN1 on AWS), Bankai Auto ARIMA ran **8.6×–86× faster** and used **18.5×–44× less RAM** than the Python reference with equivalent forecast accuracy and 98% scaling efficiency up to 32 cores. Speedup depends on the hardware used.
 
-⚠️ Bankai Auto ARIMA is currently in Alpha. The API may change.
+> **Release `v1.0.0` (`Production/Stable`)** — Clean-room pure-Rust MIT implementation ([PROVENANCE.md](PROVENANCE.md)). For fixed-order SARIMA estimation (`CSS-ML`, pure `ML`, `CSS`), use `ARIMA` / `fit_arima_fixed`. Exogenous regressors (`X` / `X_df`) and conformal `prediction_intervals` wrappers are not supported in `v1.0.0`.
 
 ## Install
 
-Python 3.11 or newer is required. Install the alpha release from PyPI with:
+Python 3.11 or newer is required. Install from PyPI with:
 
 ```bash
 python -m pip install bankai-auto-arima
