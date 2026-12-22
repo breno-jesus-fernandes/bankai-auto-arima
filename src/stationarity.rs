@@ -800,7 +800,8 @@ fn stl_decompose(x: &[f64], m: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
 /// computes `F_s = max(0, min(1, 1 - Var(R) / Var(S + R)))`, and returns 1 if `F_s > 0.64`.
 pub fn seas_strength_estimate(x: &[f64], m: usize) -> usize {
     let n = x.len();
-    if m < 2 || n < 2 * m {
+    // Match R forecast::nsdiffs(test="seas"): stl() requires strictly more than two periods (n > 2*m).
+    if m < 2 || n <= 2 * m {
         return 0;
     }
 
@@ -991,6 +992,9 @@ mod tests {
         assert_eq!(seas_strength_estimate(&flat, 12), 0);
         assert_eq!(seas_strength_estimate(&[1.0; 30], 12), 0);
         assert_eq!(seas_strength_estimate(&[1.0, 2.0], 12), 0);
+        // R stl() requires n > 2*m: exact 2*m returns 0, 2*m + 1 returns 1 on strong seasonality
+        assert_eq!(seas_strength_estimate(&seas12[..24], 12), 0);
+        assert_eq!(seas_strength_estimate(&seas12[..25], 12), 1);
 
         // OCSB across lag methods (aic, bic, aicc, fixed) & edge cases
         let _ = ocsb_estimate(&seas12, 12, "aic", 3);

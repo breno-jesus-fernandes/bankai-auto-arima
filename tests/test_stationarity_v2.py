@@ -45,3 +45,20 @@ def test_stationarity_edge_and_error_cases():
         nsdiffs(const, m=12, test="invalid")
     with pytest.raises(ValueError, match="m must be >= 2"):
         nsdiffs(const, m=1, test="seas")
+
+
+def test_nsdiffs_seas_matches_r_stl_two_period_guard():
+    """R forecast::nsdiffs(test='seas') returns D=0 when n <= 2*m because stl() requires n > 2*m."""
+    from bankai_auto_arima import AutoARIMA
+
+    t24 = np.arange(24, dtype=np.float64)
+    y24 = np.ascontiguousarray(100.0 + 20.0 * np.sin(2.0 * np.pi * t24 / 12.0), dtype=np.float64)
+    t25 = np.arange(25, dtype=np.float64)
+    y25 = np.ascontiguousarray(100.0 + 20.0 * np.sin(2.0 * np.pi * t25 / 12.0), dtype=np.float64)
+
+    assert nsdiffs(y24, m=12, test="seas") == 0
+    assert nsdiffs(y25, m=12, test="seas") == 1
+
+    fit24 = AutoARIMA(season_length=12, approximation=False).fit(y24)
+    assert fit24.model_ is not None
+    assert fit24.model_.seasonal_order[1] == 0
