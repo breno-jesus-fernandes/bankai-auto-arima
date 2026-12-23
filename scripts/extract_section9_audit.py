@@ -94,24 +94,34 @@ def main() -> None:
 
     md.extend(
         [
-            "\n## 2. Objective Taxonomy of Bug Classes Caught by the Differential Oracle\n",
-            "| Bug Class | Where Caught | Detection Oracle | Resolution Commit |",
-            "| :--- | :--- | :--- | :--- |",
-            "| Over-differenced `d=2` MA root threshold (`1.01` vs `1.001`) causing `(0,2,0)` collapse | `bankai` (`src/fast_arima.rs`) | Differential parity on long `I(1)` series & VN1/M4 | `ef30916` (`v1.0.0a6`) |",
-            "| Default `approximation=None` threshold (`m >= 12 && n >= 60` vs `n > 150 \\|\\| m > 12`) | `bankai` (`src/fast_arima.rs`) | Fair paired benchmark on 4,469 M1/M3/Tourism series | `9377034` (`v1.0.0a7`) |",
-            "| Parallel intra-series batch selection vs canonical first-improvement | `bankai` (`src/fast_arima.rs`) | 50-series single-vs-panel determinism test | `9377034` (`v1.0.0a7`) |",
-            "| `nsdiffs(test='seas')` boundary `n < 2*m` vs R `stl()` `n <= 2*m` | `bankai` (`src/stationarity.rs`) | Triple audit against R 4.6.1 on `TourismSmall` (`31.5% → 100.0%`) | `6d15e20` (`v1.0.0`) |",
-            "| **Upstream baseline bug #1:** `ndiffs` double-trimming `diff(x,1,1)[1:]` | `statsforecast/arima.py:1348` | Triple audit vs R 4.6.1 (`M3 Yearly` `Y49`, `Y168`: `95%` vs `100%`) | Documented for upstream report |",
-            "| **Upstream baseline bug #2:** `maInvert` inverted boolean `if any(ind): return ma` | `statsforecast/arima.py:276` | Differential log-likelihood audit (`M3 Yearly` `Y172`) | Documented for upstream report |",
-            "| **Upstream baseline bug #3:** `_arima.arima_like` mutating `mod['Pn']` in-place (wiping diffuse `kappa=1e6` block after eval #1) | `statsforecast/arima.py` (`armafn` / `upARIMA`) | 26,288 fixed-order fits vs R 4.6.1 (92–100% BFGS `status=2` on `d+D>=1` & `+0.50`/`+20` logL shift on `VN1`) | Documented for upstream report |",
+            "\n## 2. Objective Taxonomy of Bug Classes by Detection Layer\n",
+            "| Bug Class | Target | Detection Layer | Concrete Oracle & Evidence | Resolution |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+            "| Parallel intra-series batch selection vs canonical first-improvement | `bankai` (`src/fast_arima.rs`) | **(A) Unit Differential Test** | 50-series single-vs-panel determinism test (`0.0` diff) | `9377034` (`v0.2.0a7`) |",
+            "| Over-differenced `d=2` MA root threshold (`1.01` vs `1.001`) causing `(0,2,0)` collapse | `bankai` (`src/fast_arima.rs`) | **(B) Scale Accuracy Benchmark** | Long `I(1)` series & VN1/M4 outlier tail audit | `ef30916` (`v0.2.0a6`) |",
+            "| Default `approximation=None` threshold (`m >= 12 && n >= 60` vs `n > 150 \\|\\| m > 12`) | `bankai` (`src/fast_arima.rs`) | **(B) Scale Accuracy Benchmark** | Fair paired benchmark on 4,469 M1/M3/Tourism series | `9377034` (`v0.2.0a7`) |",
+            "| `nsdiffs(test='seas')` boundary `n < 2*m` vs R `stl()` `n <= 2*m` | `bankai` (`src/stationarity.rs`) | **(C) Triple Audit vs R 4.6.1** | `TourismSmall` seasonal-diff agreement (`31.5% → 100.0%`) | `6d15e20` (`v1.0.0`) |",
+            "| **Upstream baseline bug #1:** `ndiffs` double-trimming `diff(x,1,1)[1:]` | `statsforecast/arima.py:1348` | **(C) Triple Audit vs R 4.6.1** | `M3 Yearly` (`Y49`, `Y168`): `95%` vs `100%` `ndiffs` agreement | Documented for upstream report |",
+            "| **Upstream baseline bug #2:** `maInvert` inverted boolean `if any(ind): return ma` | `statsforecast/arima.py:276` | **(C) Triple Audit vs R 4.6.1** | Differential log-likelihood audit (`M3 Yearly` `Y172`) | Documented for upstream report |",
+            "| **Upstream baseline bug #3:** `_arima.arima_like` mutating `mod['Pn']` in-place (wiping diffuse `kappa=1e6` block after eval #1) | `statsforecast/arima.py` (`armafn` / `upARIMA`) | **(C) Triple Audit vs R 4.6.1** | 26,288 fixed-order fits vs R 4.6.1 (92–100% BFGS `status=2` on `d+D>=1` & `+0.50`/`+20` logL shift on `VN1`) | Documented for upstream report |",
+            "\n*Summary by layer:* **1** bug caught by `(A)` Unit Differential Test, **2** bugs caught only by `(B)` Scale Accuracy Benchmark, and **4** silent numerical/statistical bugs (1 in `bankai`, 3 in upstream `statsforecast`) caught only by `(C)` Triple Audit against the canonical R 4.6.1 reference.",
         ]
     )
 
     if KNOWLEDGE_SESSION_LOG.exists():
-        md.append("\n## 3. Contemporaneous Prospective Session Log (`Etapas 0–5`)\n")
+        md.append("\n## 3. Contemporaneous Prospective Session Log (`Etapas 0–6`, with Model/Tool)\n")
         for line in KNOWLEDGE_SESSION_LOG.read_text().splitlines():
             if line.startswith("|"):
                 md.append(line)
+
+    md.extend(
+        [
+            "\n## 4. Explicit Process Limits & AI Disclosure (Section 9 Guardrails)\n",
+            "1. **Non-deterministic generation vs reproducible verification:** LLM generation is non-deterministic and hosted model versions retire over time. What is strictly reproducible is the **resulting software artifact (`v1.0.0`) plus the executable differential verification harness** (`tests/` + `bankai-arima-parity` + `bankai-arima-audit`). Model/tool identifiers and dates are logged contemporaneously in Section 3.",
+            "2. **Sample size ($N = 1$ package):** This study provides an existence proof for verification-driven LLM-assisted numerical porting of `auto.arima`, not a general law across all statistical algorithms. Replicated multi-trial porting experiments (Level 3, e.g. 3–5 independent runs on `bankai-fast-mcs`) are explicitly deferred to a separate study.",
+            "3. **Formal AI usage declaration:** Every code contribution generated or assisted by LLMs was gated by automated TDD, differential tests against R `forecast 9.1.0`, `cargo deny`, and `ci_gate.py`, with human authors retaining full responsibility for architecture, mathematical verification, and manuscript claims.",
+        ]
+    )
 
     out_md = ROOT / "docs" / "section9_audit.md"
     out_md.write_text("\n".join(md) + "\n")
