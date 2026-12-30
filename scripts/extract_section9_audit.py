@@ -17,6 +17,7 @@ KNOWLEDGE_SESSION_LOG = Path(
     "/Users/jesus/.gemini/antigravity-cli/brain/15cd4757-401a-4fd4-a9ed-eab451368e34/scratch/"
     "bankai-auto-arima-knowledge/SESSION_LOG.md"
 )
+KNOWLEDGE_SESSION_CSV = KNOWLEDGE_SESSION_LOG.parent / "sessions" / "session_summary.csv"
 
 
 def _git(*args: str) -> str:
@@ -90,6 +91,31 @@ def main() -> None:
             f"| `{r['milestone']}` | `{r['commit']}` | {r['date']} | {r['cumulative_commits']} | "
             f"{r['rust_loc']:,} | {r['python_loc']:,} | {r['test_py_loc']:,} | "
             f"{r['rust_unit_tests']} | {r['python_tests']} |"
+        )
+
+    if KNOWLEDGE_SESSION_CSV.exists():
+        with KNOWLEDGE_SESSION_CSV.open(encoding="utf-8") as f:
+            srows = list(csv.DictReader(f))
+        tot_min = sum(float(r["active_minutes"]) for r in srows)
+        local_min = sum(float(r["active_minutes"]) for r in srows if r["source"] != "git+ci (coauthor)")
+        coauth_min = sum(float(r["active_minutes"]) for r in srows if r["source"] == "git+ci (coauthor)")
+        tot_prompts = sum(int(r["n_prompts"]) for r in srows if r["n_prompts"] != "")
+        tot_tests = sum(int(r["tests_total"]) for r in srows)
+        tot_pass = sum(int(r["tests_passed"]) for r in srows)
+        tot_fail = sum(int(r["tests_failed"]) for r in srows)
+        fail_rate = (100.0 * tot_fail / tot_tests) if tot_tests else 0.0
+        md.extend(
+            [
+                "\n## 1b. Quantified Engineering Effort & Verification Iterations (`2026-12-15` → Present)\n",
+                "> Harvested deterministically from local Antigravity CLI, Codex CLI, and Git/CI logs (idle gaps `> 30 min` excluded; raw sanitized prompts archived in the private knowledge repository).\n",
+                "| Metric | Value | Source / Scope |",
+                "| :--- | ---: | :--- |",
+                f"| Active engineering time (total, 2 authors) | **{tot_min / 60.0:.2f} hours** ({tot_min:.1f} min) | {len(srows)} sub-sessions (`idle_gap > 30 min` split) |",
+                f"| Active time — local AI transcripts (`Antigravity` + `Codex`) | {local_min / 60.0:.2f} hours ({local_min:.1f} min) | Full timestamped transcripts |",
+                f"| Active time — coauthor sessions (`Bruno` + `Claude`) | {coauth_min / 60.0:.2f} hours ({coauth_min:.1f} min) | `git+ci` commit spans (prompts not on this host) |",
+                f"| Recorded human prompts (local transcripts) | **{tot_prompts}** | `Antigravity CLI` + `Codex CLI (gpt-6-luna)` |",
+                f"| Automated test/oracle runs captured | **{tot_tests}** (`{tot_pass}` pass / `{tot_fail}` fail) | Pre-commit rejection rate: **{fail_rate:.1f}%** |",
+            ]
         )
 
     md.extend(

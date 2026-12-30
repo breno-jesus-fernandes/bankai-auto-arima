@@ -13,4 +13,4 @@ Every single implementation step MUST follow this exact micro-loop. Do not skip 
 2. **BENCHMARK FIRST:** Create a benchmark comparing our Rust implementation against Nixtla `statsforecast` on M3/M4/Tourism subsets. Our code must NEVER be slower.
 3. **OPTIMIZE:** Optimize using safe Rust, differenced $r$-state sparse Kalman updates, $O(n(p+q))$ CSS screening, preallocated scratch buffers, and zero-copy `(y_flat, indptr)` Rayon panel parallelism. Use `unsafe`/SIMD only with documented invariants and undeniable benchmark proof.
 4. **REGRESSION:** Run all tests, parity checks, `cargo deny`, and benchmarks. Update `ROADMAP.md` only when passing.
-5. **COMMIT & PUSH:** After each new feature is implemented and its tests pass, commit the feature and push the commit to `main`.
+5. **COMMIT & PUSH (+ SESSION LOG):** After each new feature is implemented and its tests pass, commit the feature and push the commit to `main`. When closing a work session, run `harvest_sessions.py` in `bankai-auto-arima-knowledge` so prompt, model, active duration, and test pass/fail results are captured automatically for Section 9.

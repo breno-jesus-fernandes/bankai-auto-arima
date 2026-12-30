@@ -15,7 +15,19 @@
 | `v0.2.0a6` | `ef30916` | 2026-12-17 | 25 | 5,946 | 512 | 524 | 31 | 23 |
 | `v0.2.0a7` | `27d8dfa` | 2026-12-19 | 29 | 6,317 | 618 | 897 | 32 | 28 |
 | `v1.0.0` | `771fc11` | 2026-12-22 | 34 | 6,321 | 618 | 914 | 32 | 29 |
-| `HEAD (v1.0.0)` | `771fc11` | 2026-12-22 | 34 | 6,321 | 618 | 914 | 32 | 29 |
+| `HEAD (v1.0.0)` | `a901f65` | 2026-12-22 | 35 | 6,321 | 618 | 914 | 32 | 29 |
+
+## 1b. Quantified Engineering Effort & Verification Iterations (`2026-12-15` → Present)
+
+> Harvested deterministically from local Antigravity CLI, Codex CLI, and Git/CI logs (idle gaps `> 30 min` excluded; raw sanitized prompts archived in the private knowledge repository).
+
+| Metric | Value | Source / Scope |
+| :--- | ---: | :--- |
+| Active engineering time (total, 2 authors) | **30.24 hours** (1814.2 min) | 31 sub-sessions (`idle_gap > 30 min` split) |
+| Active time — local AI transcripts (`Antigravity` + `Codex`) | 26.40 hours (1584.1 min) | Full timestamped transcripts |
+| Active time — coauthor sessions (`Bruno` + `Claude`) | 3.84 hours (230.2 min) | `git+ci` commit spans (prompts not on this host) |
+| Recorded human prompts (local transcripts) | **126** | `Antigravity CLI` + `Codex CLI (gpt-6-luna)` |
+| Automated test/oracle runs captured | **82** (`59` pass / `23` fail) | Pre-commit rejection rate: **28.0%** |
 
 ## 2. Objective Taxonomy of Bug Classes by Detection Layer
 
